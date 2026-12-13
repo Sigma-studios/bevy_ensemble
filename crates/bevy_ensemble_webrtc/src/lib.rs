@@ -382,6 +382,17 @@ pub struct SignallingRefused {
 #[derive(Component, Clone, Copy, Debug)]
 pub(crate) struct LobbyRequest(pub protocol::RequestId);
 
+/// On a lobby entity, whether the signalling server lists it, as the server last said, and what
+/// this peer has asked it since. See `systems::publish_lobby_visibility`.
+#[cfg(feature = "client")]
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub(crate) struct ServerListing {
+    /// What the server last said; `None` before it has.
+    pub listed: Option<bool>,
+    /// What this peer last asked for and has not yet heard back about.
+    pub asked: Option<bool>,
+}
+
 /// Join the lobby whose code is in the page's URL, once, at startup.
 ///
 /// `https://…/index.html?room=ABCD` drops a player straight into a friend's lobby: "join my game"
@@ -621,6 +632,7 @@ impl WebrtcRuntime {
             signalling_lost: false,
             announced_name: display_name.to_owned(),
             server_outdated: false,
+            server_capabilities: None,
             unanswered: Default::default(),
             next_keep_alive_at: std::time::Duration::ZERO,
         };
@@ -684,6 +696,7 @@ impl Plugin for BevyEnsembleWebrtcPlugin {
                     // have been read: an answer can then never arrive before the pending lobby
                     // is marked with the request it answers, and be taken for one nobody wants.
                     systems::create_lobby.after(systems::apply_lobby_events),
+                    systems::publish_lobby_visibility.after(systems::apply_lobby_events),
                     systems::join_requested_lobbies.after(systems::apply_lobby_events),
                     systems::join_requested_lobbies_by_code.after(systems::apply_lobby_events),
                     systems::refresh_lobby_list,

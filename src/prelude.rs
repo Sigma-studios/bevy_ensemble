@@ -34,6 +34,7 @@ pub use crate::{
     LobbyParticipant,
     LobbyParticipantOf,
     LobbyParticipants,
+    LobbyVisibility,
 
     // Identity
     LocalMultiplayerPlayerId,
@@ -65,6 +66,7 @@ pub use crate::{
     ReceivedEnsembleMessage,
     RefreshLobbies,
     SendMode,
+    SetLobbyVisibility,
     SetPlayerData,
 
     StartHosting,

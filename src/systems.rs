@@ -2,16 +2,17 @@ use bevy::prelude::*;
 
 use crate::{
     Host, HostUuid, Lobby, LobbyClient, LobbyClientPlayerUuid, LobbyParticipant,
-    LobbyParticipantOf, LocalMultiplayerPlayerId, PendingLobby, PlayerUUID, RequestLobby, SendMode,
+    LobbyParticipantOf, LobbyVisibility, LocalMultiplayerPlayerId, PendingLobby, PlayerUUID,
+    RequestLobby, SendMode,
     messages::{
         LobbyClientMessage, LobbyMessage, RemoveLobbyParticipant, StartHosting,
         SyncLobbyParticipant,
     },
     migration::{AwaitingSeat, LobbyClosed, MigratedSeat, end_client_session},
-    session::LobbyLeftReason,
+    session::{LobbyLeftReason, SetLobbyVisibility},
 };
 
-/// Spawns a host lobby entity when [`StartHosting`] is received.
+/// Spawns a host lobby entity when [`StartHosting`](struct@StartHosting) is received.
 ///
 /// Creates an entity with [`PendingLobby`], [`RequestLobby`], and [`Host`] components. The
 /// [`LocalMultiplayerPlayerId`] is the backend's to insert, once it knows it; this used to insert
@@ -24,16 +25,45 @@ pub(crate) fn spawn_host_lobby(
     mut start_hosting: MessageReader<StartHosting>,
     existing_hosts: Query<(), (With<Host>, Or<(With<Lobby>, With<PendingLobby>)>)>,
 ) {
-    let mut should_spawn = false;
-    for _ in start_hosting.read() {
-        should_spawn = true;
-    }
+    // The last request of the frame decides, as it does for a join.
+    let Some(request) = start_hosting.read().last().copied() else {
+        return;
+    };
 
-    if !should_spawn || !existing_hosts.is_empty() {
+    if !existing_hosts.is_empty() {
         return;
     }
 
-    commands.spawn((PendingLobby, RequestLobby, Host));
+    commands.spawn((PendingLobby, RequestLobby, Host, request.visibility));
+}
+
+/// Apply [`SetLobbyVisibility`] to the lobby this peer hosts, pending or created.
+///
+/// Only the component changes here; the backend carries it to the platform. `set_if_neq`, so a
+/// request for what the lobby already is does not read as a change to a backend watching for one.
+pub(crate) fn apply_lobby_visibility_requests(
+    mut commands: Commands,
+    mut requests: MessageReader<SetLobbyVisibility>,
+    mut hosted: Query<
+        (Entity, Option<&mut LobbyVisibility>),
+        (With<Host>, Or<(With<Lobby>, With<PendingLobby>)>),
+    >,
+) {
+    let Some(SetLobbyVisibility(visibility)) = requests.read().last().copied() else {
+        return;
+    };
+    let Some((entity, current)) = hosted.iter_mut().next() else {
+        warn!("ignoring SetLobbyVisibility: this peer hosts no lobby");
+        return;
+    };
+    match current {
+        Some(mut current) => {
+            current.set_if_neq(visibility);
+        }
+        None => {
+            commands.entity(entity).try_insert(visibility);
+        }
+    }
 }
 
 /// Keep [`HostUuid`] true on a host, and gone once there is no lobby of any kind.
@@ -453,6 +483,91 @@ mod tests {
             participants.is_empty(),
             "the seat is gone, so is its player: a participant made after the seat's removal \
              is one nothing will ever remove ({participants:?})"
+        );
+    }
+}
+
+#[cfg(test)]
+mod visibility_tests {
+    use bevy::prelude::*;
+
+    use super::{apply_lobby_visibility_requests, spawn_host_lobby};
+    use crate::{Host, Lobby, LobbyVisibility, PendingLobby, SetLobbyVisibility, StartHosting};
+
+    fn app() -> App {
+        let mut app = App::new();
+        app.add_message::<StartHosting>()
+            .add_message::<SetLobbyVisibility>()
+            .add_systems(
+                Update,
+                (
+                    spawn_host_lobby,
+                    apply_lobby_visibility_requests.after(spawn_host_lobby),
+                ),
+            );
+        app
+    }
+
+    fn visibilities(app: &mut App) -> Vec<LobbyVisibility> {
+        let world = app.world_mut();
+        world
+            .query::<&LobbyVisibility>()
+            .iter(world)
+            .copied()
+            .collect()
+    }
+
+    #[test]
+    fn a_hosted_lobby_carries_the_visibility_it_was_asked_for() {
+        let mut app = app();
+        app.world_mut().write_message(StartHosting);
+        app.update();
+        assert_eq!(visibilities(&mut app), [LobbyVisibility::Public]);
+
+        let mut app = self::app();
+        app.world_mut().write_message(StartHosting::private());
+        app.update();
+        assert_eq!(visibilities(&mut app), [LobbyVisibility::Private]);
+    }
+
+    #[test]
+    fn a_request_in_the_same_frame_as_hosting_reaches_the_pending_lobby() {
+        let mut app = app();
+        app.world_mut().write_message(StartHosting);
+        app.world_mut()
+            .write_message(SetLobbyVisibility(LobbyVisibility::Private));
+        app.update();
+        let world = app.world_mut();
+        let pending = world
+            .query_filtered::<&LobbyVisibility, (With<PendingLobby>, With<Host>)>()
+            .single(world)
+            .copied();
+        assert_eq!(pending.ok(), Some(LobbyVisibility::Private));
+    }
+
+    #[test]
+    fn only_a_host_changes_its_lobbys_visibility() {
+        let mut app = app();
+        let client = app.world_mut().spawn(Lobby).id();
+        app.world_mut()
+            .write_message(SetLobbyVisibility(LobbyVisibility::Private));
+        app.update();
+        assert!(app.world().get::<LobbyVisibility>(client).is_none());
+
+        let host = app.world_mut().spawn((Lobby, Host)).id();
+        app.world_mut()
+            .write_message(SetLobbyVisibility(LobbyVisibility::Private));
+        app.update();
+        assert_eq!(
+            app.world().get::<LobbyVisibility>(host),
+            Some(&LobbyVisibility::Private)
+        );
+        app.world_mut()
+            .write_message(SetLobbyVisibility(LobbyVisibility::Public));
+        app.update();
+        assert_eq!(
+            app.world().get::<LobbyVisibility>(host),
+            Some(&LobbyVisibility::Public)
         );
     }
 }

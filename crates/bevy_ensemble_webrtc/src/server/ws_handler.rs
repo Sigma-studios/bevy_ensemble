@@ -126,6 +126,8 @@ impl RateLimiter {
 fn request_of(message: &ClientMessage) -> Option<RequestId> {
     match message {
         ClientMessage::CreateLobbyRequest { request, .. }
+        | ClientMessage::CreateLobbyWithVisibility { request, .. }
+        | ClientMessage::SetLobbyListed { request, .. }
         | ClientMessage::JoinLobbyRequest { request, .. }
         | ClientMessage::JoinLobbyByCodeRequest { request, .. }
         | ClientMessage::CancelRequest { request }
@@ -285,7 +287,7 @@ pub async fn handle_socket(socket: WebSocket, state: Arc<ServerState>) {
 
             ClientMessage::CreateLobby { max_players } => {
                 if let Err(error) = lobby_op(&mut limiter, player_uuid, |uuid| {
-                    lobby::create_lobby(&state, uuid, max_players, None)
+                    lobby::create_lobby(&state, uuid, max_players, None, true)
                 }) {
                     refuse(None, error);
                 }
@@ -296,10 +298,30 @@ pub async fn handle_socket(socket: WebSocket, state: Arc<ServerState>) {
                 max_players,
             } => {
                 if let Err(error) = lobby_op(&mut limiter, player_uuid, |uuid| {
-                    lobby::create_lobby(&state, uuid, max_players, Some(request))
+                    lobby::create_lobby(&state, uuid, max_players, Some(request), true)
                 }) {
                     refuse(Some(request), error);
                 }
+            }
+
+            ClientMessage::CreateLobbyWithVisibility {
+                request,
+                max_players,
+                listed,
+            } => {
+                if let Err(error) = lobby_op(&mut limiter, player_uuid, |uuid| {
+                    lobby::create_lobby(&state, uuid, max_players, Some(request), listed)
+                }) {
+                    refuse(Some(request), error);
+                }
+            }
+
+            ClientMessage::SetLobbyListed { request, listed } => {
+                let Some(uuid) = player_uuid else {
+                    refuse(Some(request), SignallingError::NotAuthenticated);
+                    continue;
+                };
+                lobby::set_lobby_listed(&state, uuid, listed);
             }
 
             // A join by id is not charged as a lobby operation: an id is a random u64, so there

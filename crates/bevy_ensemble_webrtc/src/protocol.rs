@@ -103,6 +103,23 @@ pub enum ClientMessage {
         receiver_uuid: u128,
         signals: Vec<String>,
     },
+    /// [`CreateLobbyRequest`](ClientMessage::CreateLobbyRequest), choosing whether the lobby is
+    /// listed: answered the same way, then with [`ServerMessage::LobbyListed`].
+    ///
+    /// A lobby that is not listed is left out of every [`ServerMessage::LobbyList`] and joined
+    /// only by its code. Sent only to a server that announced [`CAPABILITY_LOBBY_VISIBILITY`]: an
+    /// older one cannot decode it and would drop the request unanswered.
+    CreateLobbyWithVisibility {
+        request: RequestId,
+        max_players: u32,
+        listed: bool,
+    },
+    /// List the lobby this connection hosts, or stop listing it. Every member that declared
+    /// [`CAPABILITY_LOBBY_VISIBILITY`] is sent [`ServerMessage::LobbyListed`].
+    ///
+    /// Ignored from a connection that hosts no lobby. `request` is only there so a frame refused
+    /// for being over the rate limit can be named in the refusal and sent again.
+    SetLobbyListed { request: RequestId, listed: bool },
 }
 
 /// A client-chosen number that ties a server's answer to the request it answers.
@@ -206,9 +223,19 @@ pub const CAPABILITY_HOST_MIGRATION: u64 = 1 << 0;
 /// that declared the bit.
 pub const CAPABILITY_TYPED_REQUESTS: u64 = 1 << 1;
 
+/// Lobbies that are not listed: [`ClientMessage::CreateLobbyWithVisibility`],
+/// [`ClientMessage::SetLobbyListed`] and [`ServerMessage::LobbyListed`].
+///
+/// A client sends the two requests only to a server whose [`ServerMessage::ServerHello`] offered
+/// this bit; a server sends `LobbyListed` only to a client that declared it. Every lobby is listed
+/// unless its host asked otherwise, so a client or a server without the bit lists every lobby, as
+/// both always did, and still joins an unlisted one by its code.
+pub const CAPABILITY_LOBBY_VISIBILITY: u64 = 1 << 2;
+
 /// Every capability this build of the protocol has, as a client declares it and a server
 /// announces it.
-pub const CAPABILITIES: u64 = CAPABILITY_HOST_MIGRATION | CAPABILITY_TYPED_REQUESTS;
+pub const CAPABILITIES: u64 =
+    CAPABILITY_HOST_MIGRATION | CAPABILITY_TYPED_REQUESTS | CAPABILITY_LOBBY_VISIBILITY;
 
 /// Messages sent from the signaling server to a client.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -298,6 +325,12 @@ pub enum ServerMessage {
         sender_uuid: u128,
         signals: Vec<String>,
     },
+    /// Whether the lobby `lobby_id` is listed, as of now.
+    ///
+    /// Sent only to a connection that declared [`CAPABILITY_LOBBY_VISIBILITY`]: to the host right
+    /// after the lobby is created, to a joiner right after it joins, and to every member whenever
+    /// the host changes it with [`ClientMessage::SetLobbyListed`].
+    LobbyListed { lobby_id: u64, listed: bool },
 }
 
 /// Summary information about a lobby, returned in lobby listings.

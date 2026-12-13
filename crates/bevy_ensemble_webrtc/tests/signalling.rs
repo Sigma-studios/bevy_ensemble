@@ -6,8 +6,8 @@
 use std::time::Duration;
 
 use bevy_ensemble_webrtc::protocol::{
-    CAPABILITIES, CAPABILITY_HOST_MIGRATION, CAPABILITY_TYPED_REQUESTS, ClientMessage,
-    ServerMessage, SignallingError, decode, encode,
+    CAPABILITIES, CAPABILITY_HOST_MIGRATION, CAPABILITY_LOBBY_VISIBILITY,
+    CAPABILITY_TYPED_REQUESTS, ClientMessage, ServerMessage, SignallingError, decode, encode,
 };
 use bevy_ensemble_webrtc::server::test_support::SignallingServer;
 use bevy_ensemble_webrtc::server::{Limits, MAX_PLAYERS};
@@ -913,14 +913,15 @@ async fn typed_player(server: &SignallingServer, name: &str) -> (Ws, u128) {
     .await;
     match recv(&mut ws).await {
         ServerMessage::ServerHello { capabilities } => {
-            assert_ne!(capabilities & CAPABILITY_TYPED_REQUESTS, 0)
+            assert_ne!(capabilities & CAPABILITY_TYPED_REQUESTS, 0);
+            assert_ne!(capabilities & CAPABILITY_LOBBY_VISIBILITY, 0);
         }
         other => panic!("expected ServerHello, got {other:?}"),
     }
     (ws, uuid)
 }
 
-/// Create a lobby by typed request, skipping the `LobbyMigratable` that follows.
+/// Create a lobby by typed request, skipping the `LobbyMigratable` and `LobbyListed` that follow.
 async fn typed_create(ws: &mut Ws, request: u32) -> (u64, String) {
     send(
         ws,
@@ -930,6 +931,24 @@ async fn typed_create(ws: &mut Ws, request: u32) -> (u64, String) {
         },
     )
     .await;
+    let created = created_for(ws, request).await;
+    expect_listed(ws, created.0, true).await;
+    created
+}
+
+/// The next message is `LobbyListed` for `lobby_id`, saying `listed`.
+async fn expect_listed(ws: &mut Ws, lobby_id: u64, listed: bool) {
+    match recv(ws).await {
+        ServerMessage::LobbyListed {
+            lobby_id: id,
+            listed: told,
+        } => assert_eq!((id, told), (lobby_id, listed)),
+        other => panic!("expected LobbyListed, got {other:?}"),
+    }
+}
+
+/// The answer to the create `request`, and the `LobbyMigratable` behind it.
+async fn created_for(ws: &mut Ws, request: u32) -> (u64, String) {
     let created = match recv(ws).await {
         ServerMessage::LobbyCreatedFor {
             request: answered,
@@ -1160,4 +1179,188 @@ async fn signalling_is_paid_from_its_own_budget() {
         }
         other => panic!("expected the over-budget batch refused, got {other:?}"),
     }
+}
+
+// --- Lobby visibility --------------------------------------------------------------------------
+
+/// Create a lobby that is not listed, the way the plugin asks for one, through to its
+/// `LobbyListed`.
+async fn unlisted_create(ws: &mut Ws, request: u32) -> (u64, String) {
+    send(
+        ws,
+        &ClientMessage::CreateLobbyWithVisibility {
+            request,
+            max_players: 8,
+            listed: false,
+        },
+    )
+    .await;
+    let created = created_for(ws, request).await;
+    expect_listed(ws, created.0, false).await;
+    created
+}
+
+/// An unlisted lobby is in nobody's listing, and anybody with its code still gets in: a client
+/// that declared visibility, and one from before it, which is told nothing it cannot decode.
+#[tokio::test]
+async fn an_unlisted_lobby_is_left_out_of_the_listing_and_joined_by_its_code() {
+    let server = SignallingServer::start();
+    let (mut host, _) = typed_player(&server, "host").await;
+    let (mut public_host, _) = typed_player(&server, "public").await;
+    let (lobby_id, code) = unlisted_create(&mut host, 1).await;
+    let (_, public_code) = typed_create(&mut public_host, 1).await;
+
+    let (mut old, _) = player(&server, "old").await;
+    assert_eq!(
+        listed_codes(&mut old).await,
+        vec![public_code],
+        "the unlisted lobby was listed"
+    );
+    match join_by_code(&mut old, &code).await {
+        ServerMessage::LobbyJoined { lobby_id: id, .. } => assert_eq!(id, lobby_id),
+        other => panic!("expected LobbyJoined, got {other:?}"),
+    }
+    assert!(
+        drain(&mut old).await.is_empty(),
+        "a client that never declared visibility was sent more than its join"
+    );
+
+    let (mut joiner, _) = typed_player(&server, "joiner").await;
+    send(
+        &mut joiner,
+        &ClientMessage::JoinLobbyByCodeRequest {
+            request: 1,
+            code: code.clone(),
+        },
+    )
+    .await;
+    assert!(matches!(
+        recv(&mut joiner).await,
+        ServerMessage::LobbyJoinedFor { .. }
+    ));
+    assert!(matches!(
+        recv(&mut joiner).await,
+        ServerMessage::LobbyMigratable { .. }
+    ));
+    expect_listed(&mut joiner, lobby_id, false).await;
+}
+
+/// The host lists and unlists its lobby as it likes; every member that can be told is told, the
+/// rest are told nothing; and a member cannot change it.
+#[tokio::test]
+async fn the_host_lists_and_unlists_its_lobby() {
+    let server = SignallingServer::start();
+    let (mut host, _) = typed_player(&server, "host").await;
+    let (lobby_id, code) = typed_create(&mut host, 1).await;
+
+    let (mut member, _) = typed_player(&server, "member").await;
+    send(
+        &mut member,
+        &ClientMessage::JoinLobbyByCodeRequest {
+            request: 1,
+            code: code.clone(),
+        },
+    )
+    .await;
+    assert!(matches!(
+        recv(&mut member).await,
+        ServerMessage::LobbyJoinedFor { .. }
+    ));
+    assert!(matches!(
+        recv(&mut member).await,
+        ServerMessage::LobbyMigratable { .. }
+    ));
+    expect_listed(&mut member, lobby_id, true).await;
+    let (mut old, _) = player(&server, "old").await;
+    assert!(matches!(
+        join_by_code(&mut old, &code).await,
+        ServerMessage::LobbyJoined { .. }
+    ));
+    drain(&mut host).await;
+    drain(&mut member).await;
+
+    let (mut browser, _) = player(&server, "browser").await;
+    assert_eq!(listed_codes(&mut browser).await, vec![code.clone()]);
+
+    send(
+        &mut host,
+        &ClientMessage::SetLobbyListed {
+            request: 2,
+            listed: false,
+        },
+    )
+    .await;
+    expect_listed(&mut host, lobby_id, false).await;
+    expect_listed(&mut member, lobby_id, false).await;
+    assert!(
+        drain(&mut old).await.is_empty(),
+        "a member that never declared visibility was sent LobbyListed"
+    );
+    assert!(listed_codes(&mut browser).await.is_empty());
+
+    // A member asking is ignored, and nobody hears about it.
+    send(
+        &mut member,
+        &ClientMessage::SetLobbyListed {
+            request: 2,
+            listed: true,
+        },
+    )
+    .await;
+    assert!(drain(&mut member).await.is_empty());
+    assert!(listed_codes(&mut browser).await.is_empty());
+
+    send(
+        &mut host,
+        &ClientMessage::SetLobbyListed {
+            request: 3,
+            listed: true,
+        },
+    )
+    .await;
+    expect_listed(&mut host, lobby_id, true).await;
+    expect_listed(&mut member, lobby_id, true).await;
+    assert_eq!(listed_codes(&mut browser).await, vec![code]);
+}
+
+/// A lobby that changes host keeps its visibility: the successor is not a new lobby.
+#[tokio::test]
+async fn an_unlisted_lobby_stays_unlisted_through_a_host_change() {
+    let server = SignallingServer::start();
+    let (mut host, _) = typed_player(&server, "host").await;
+    let (lobby_id, code) = unlisted_create(&mut host, 1).await;
+    let (mut member, _) = typed_player(&server, "member").await;
+    send(
+        &mut member,
+        &ClientMessage::JoinLobbyByCodeRequest {
+            request: 1,
+            code: code.clone(),
+        },
+    )
+    .await;
+    assert!(matches!(
+        recv(&mut member).await,
+        ServerMessage::LobbyJoinedFor { .. }
+    ));
+    drain(&mut member).await;
+
+    send(&mut host, &ClientMessage::LeaveLobby).await;
+    let (_, new_host, _, _) = host_change(&mut member).await;
+    let (mut browser, _) = player(&server, "browser").await;
+    assert!(
+        listed_codes(&mut browser).await.is_empty(),
+        "the lobby was listed once {new_host:#x} took it over"
+    );
+
+    // And the successor can list it.
+    send(
+        &mut member,
+        &ClientMessage::SetLobbyListed {
+            request: 2,
+            listed: true,
+        },
+    )
+    .await;
+    expect_listed(&mut member, lobby_id, true).await;
+    assert_eq!(listed_codes(&mut browser).await, vec![code]);
 }

@@ -234,15 +234,56 @@ fn register<'a, T: EnsembleMessage>(
 /// Only one hosted lobby is allowed at a time — additional messages are ignored
 /// while a host lobby exists.
 ///
+/// `visibility` is what the lobby is created as, and is put on the lobby entity as its
+/// [`LobbyVisibility`](crate::LobbyVisibility); [`SetLobbyVisibility`](crate::SetLobbyVisibility)
+/// changes it afterwards. See the lobbies guide for what each backend makes of it.
+///
 /// # Example
 ///
 /// ```rust,ignore
 /// fn start_hosting(mut writer: MessageWriter<StartHosting>) {
+///     // A listed lobby, as it has always been.
 ///     writer.write(StartHosting);
+///     // Or one that only its code (or a link) gets anybody into.
+///     writer.write(StartHosting::private());
 /// }
 /// ```
-#[derive(Message)]
-pub struct StartHosting;
+#[derive(Message, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StartHosting {
+    /// Whether the lobby is listed for anybody to find, or reachable only through its code.
+    pub visibility: crate::LobbyVisibility,
+}
+
+/// A [`Public`](crate::LobbyVisibility::Public) [`StartHosting`](struct@StartHosting), so that
+/// `writer.write(StartHosting)` — what every game wrote while hosting took no options — still
+/// builds and still means what it meant.
+///
+/// A braced struct lives only in the type namespace, which leaves its name free in the value
+/// namespace for this constant: `StartHosting` the value is this, `StartHosting { .. }` and
+/// `StartHosting::private()` are the struct.
+#[allow(non_upper_case_globals)]
+pub const StartHosting: StartHosting = StartHosting::public();
+
+impl StartHosting {
+    /// Host a lobby that is listed, as hosting always was.
+    pub const fn public() -> Self {
+        Self {
+            visibility: crate::LobbyVisibility::Public,
+        }
+    }
+
+    /// Host a lobby that is not listed: only its code, or a link carrying it, gets anybody in.
+    pub const fn private() -> Self {
+        Self {
+            visibility: crate::LobbyVisibility::Private,
+        }
+    }
+
+    /// Host a lobby of `visibility`.
+    pub const fn with_visibility(visibility: crate::LobbyVisibility) -> Self {
+        Self { visibility }
+    }
+}
 
 /// Internal message used to synchronize participant data from host to clients.
 ///

@@ -5,10 +5,10 @@ use bevy::prelude::*;
 use bevy_ensemble::{
     AwaitingHost, AwaitingSeat, HeldSeat, Host, HostLossCause, HostLost, HostMigratable, HostUuid,
     LivenessGrace, Lobby, LobbyClient, LobbyClientPlayerUuid, LobbyJoinFailed, LobbyLeft,
-    LobbyLeftReason, LobbyParticipant, LobbyParticipantOf, LocalMultiplayerPlayerId, NewHostNamed,
-    ParticipantDeparted, PeerRoute, PendingLobby, PublicLobbies, PublicLobbyInfo, Reconnectable,
-    RemoveLobbyParticipant, RequestLobby, SeatLinkLost, SerializedLobbyPacket,
-    decode_ensemble_packet, encode_ensemble_message,
+    LobbyLeftReason, LobbyParticipant, LobbyParticipantOf, LobbyVisibility,
+    LocalMultiplayerPlayerId, NewHostNamed, ParticipantDeparted, PeerRoute, PendingLobby,
+    PublicLobbies, PublicLobbyInfo, Reconnectable, RemoveLobbyParticipant, RequestLobby,
+    SeatLinkLost, SerializedLobbyPacket, decode_ensemble_packet, encode_ensemble_message,
 };
 use bevy_ensemble_sockets::{PeerSignal, PeerState};
 
@@ -17,7 +17,7 @@ use crate::protocol::{ClientMessage, SignallingError, normalize_lobby_code};
 
 use crate::{
     JoinWebrtcLobby, JoinWebrtcLobbyByCode, LobbyClientWebrtcUuid, LobbyHostUuid, LobbyRequest,
-    LobbyWebrtcCode, LobbyWebrtcId, PendingWebrtcLobbyClient, RefreshLobbyList,
+    LobbyWebrtcCode, LobbyWebrtcId, PendingWebrtcLobbyClient, RefreshLobbyList, ServerListing,
     SignallingDisplayName, SignallingRefused,
 };
 
@@ -306,6 +306,48 @@ pub(crate) fn apply_lobby_events(
                 commands.entity(entity).try_despawn();
             }
 
+            LobbyEvent::ServerCapabilities { capabilities } => {
+                lobby_conn.server_capabilities = Some(*capabilities);
+            }
+
+            // On a client the server's word is the lobby's visibility. On a host the component is
+            // what the game asked for, and this is only what `publish_lobby_visibility` compares
+            // it against. A promoted client takes both with it.
+            LobbyEvent::LobbyListed { lobby_id, listed } => {
+                let Some((lobby, _)) = all_lobbies.iter().next() else {
+                    continue;
+                };
+                debug!(
+                    "lobby {lobby_id} is {} on the signalling server",
+                    if *listed { "listed" } else { "unlisted" }
+                );
+                let (lobby_id, listed) = (*lobby_id, *listed);
+                // Silenced, and checked against the id: a lobby left this frame is gone or
+                // replaced by the time this runs, and what the server said about it is moot.
+                commands
+                    .entity(lobby)
+                    .queue_silenced(move |mut entity: EntityWorldMut| {
+                        if entity
+                            .get::<LobbyWebrtcId>()
+                            .is_none_or(|id| id.0 != lobby_id)
+                        {
+                            return;
+                        }
+                        let asked = entity
+                            .get::<ServerListing>()
+                            .and_then(|listing| listing.asked)
+                            .filter(|asked| *asked != listed);
+                        let is_host = entity.contains::<Host>();
+                        entity.insert(ServerListing {
+                            listed: Some(listed),
+                            asked,
+                        });
+                        if !is_host {
+                            entity.insert(LobbyVisibility::from_listed(listed));
+                        }
+                    });
+            }
+
             // Every lobby request this connection could send is one the server drops unread.
             // What is waiting on one is failed by `refuse_requests_to_an_outdated_server`.
             LobbyEvent::ServerOutdated => {
@@ -588,24 +630,115 @@ fn end_client_lobbies(world: &mut World, lobbies: &[Entity], reason: LobbyLeftRe
     world.write_message(LobbyLeft { reason });
 }
 
-/// Ask the server for a lobby for every host lobby that has just been requested, and mark it with
-/// the request so the answer can find it.
+/// Ask the server for a lobby for every host lobby that has been requested and not yet asked for,
+/// and mark it with the request so the answer can find it.
+///
+/// A listed lobby is asked for at once, the way every server understands. An unlisted one needs a
+/// server that can keep a lobby out of its listing, and waits for the server's hello to say
+/// whether it can — which on a working connection is there long before anybody presses Host. A
+/// server that cannot gets asked for a listed lobby instead, and the lobby's [`LobbyVisibility`]
+/// is put back to `Public` with a warning: a lobby nobody can join at all would be worse than one
+/// that is listed.
 pub(crate) fn create_lobby(
     mut commands: Commands,
     mut lobby_conn: ResMut<LobbyConnection>,
     webrtc_runtime: Res<crate::WebrtcRuntime>,
-    lobbies: Query<(Entity, Has<Host>), Added<RequestLobby>>,
+    lobbies: Query<
+        (Entity, Option<&LobbyVisibility>),
+        (With<RequestLobby>, With<Host>, Without<LobbyRequest>),
+    >,
 ) {
-    for (entity, is_host) in lobbies.iter() {
-        if !is_host {
-            continue;
-        }
+    for (entity, visibility) in lobbies.iter() {
         let max_players = webrtc_runtime.max_players;
-        let request = lobby_conn.send_request(|request| ClientMessage::CreateLobbyRequest {
-            request,
-            max_players,
-        });
-        commands.entity(entity).try_insert(LobbyRequest(request));
+        let listed = visibility.copied().unwrap_or_default().is_listed();
+        let request = if listed {
+            lobby_conn.send_request(|request| ClientMessage::CreateLobbyRequest {
+                request,
+                max_players,
+            })
+        } else {
+            match lobby_conn.lists_on_request() {
+                None => continue,
+                Some(true) => {
+                    lobby_conn.send_request(|request| ClientMessage::CreateLobbyWithVisibility {
+                        request,
+                        max_players,
+                        listed: false,
+                    })
+                }
+                Some(false) => {
+                    warn!("{UNLISTED_UNSUPPORTED}; hosting a listed lobby instead");
+                    commands.entity(entity).try_insert(LobbyVisibility::Public);
+                    lobby_conn.send_request(|request| ClientMessage::CreateLobbyRequest {
+                        request,
+                        max_players,
+                    })
+                }
+            }
+        };
+        commands.entity(entity).try_insert((
+            LobbyRequest(request),
+            ServerListing {
+                listed: None,
+                asked: Some(listed),
+            },
+        ));
+    }
+}
+
+/// Why a lobby that was asked to be unlisted is listed after all.
+const UNLISTED_UNSUPPORTED: &str = "the signalling server is older than lobby visibility \
+     (CAPABILITY_LOBBY_VISIBILITY) and lists every lobby";
+
+/// Carry the hosted lobby's [`LobbyVisibility`] to the signalling server whenever it differs from
+/// what the server last said, and no request for it is already on its way.
+///
+/// The component on a host is what the game wants; [`ServerListing`] is what the server has. On a
+/// server that cannot unlist a lobby, the component is put back to `Public` with a warning, so it
+/// never claims a privacy the lobby does not have.
+pub(crate) fn publish_lobby_visibility(
+    mut commands: Commands,
+    mut lobby_conn: ResMut<LobbyConnection>,
+    mut hosted: Query<
+        (Entity, &mut LobbyVisibility, Option<&mut ServerListing>),
+        (With<Host>, With<Lobby>),
+    >,
+) {
+    let Ok((entity, mut visibility, listing)) = hosted.single_mut() else {
+        return;
+    };
+    let wanted = visibility.is_listed();
+    match lobby_conn.lists_on_request() {
+        // A lobby exists, so the server has answered a request; but a server too old to say
+        // hello has not said either way. Nothing to do until it does.
+        None => return,
+        Some(false) => {
+            if !wanted {
+                warn!("{UNLISTED_UNSUPPORTED}; this lobby stays listed");
+                visibility.set_if_neq(LobbyVisibility::Public);
+            }
+            return;
+        }
+        Some(true) => {}
+    }
+    let (on_server, asked) = listing
+        .as_deref()
+        .map_or((None, None), |listing| (listing.listed, listing.asked));
+    if on_server == Some(wanted) || asked == Some(wanted) {
+        return;
+    }
+    lobby_conn.send_request(|request| ClientMessage::SetLobbyListed {
+        request,
+        listed: wanted,
+    });
+    match listing {
+        Some(mut listing) => listing.asked = Some(wanted),
+        None => {
+            commands.entity(entity).try_insert(ServerListing {
+                listed: None,
+                asked: Some(wanted),
+            });
+        }
     }
 }
 
@@ -739,7 +872,9 @@ pub(crate) fn resend_rate_limited_requests(mut lobby_conn: ResMut<LobbyConnectio
         unanswered.retry_at.is_some()
             || !matches!(
                 unanswered.message,
-                ClientMessage::Signals { .. } | ClientMessage::CancelRequest { .. }
+                ClientMessage::Signals { .. }
+                    | ClientMessage::CancelRequest { .. }
+                    | ClientMessage::SetLobbyListed { .. }
             )
             || now.duration_since(unanswered.sent_at) < SIGNALS_KEPT_FOR
     });
@@ -1921,5 +2056,154 @@ mod deferred_signal_tests {
             deferred.admit(sender, offer(), false, now);
         }
         assert_eq!(deferred.release(|_| true, now).len(), MAX_DEFERRED_OFFERS);
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod visibility_tests {
+    use bevy::prelude::*;
+    use bevy_ensemble::{Host, Lobby, LobbyVisibility, PendingLobby, RequestLobby};
+    use tokio::sync::mpsc;
+
+    use super::{create_lobby, publish_lobby_visibility};
+    use crate::ServerListing;
+    use crate::connection::LobbyConnection;
+    use crate::protocol::{
+        CAPABILITIES, CAPABILITY_HOST_MIGRATION, CAPABILITY_TYPED_REQUESTS, ClientMessage,
+    };
+
+    /// A server from before lobby visibility: it says hello, without the bit.
+    const OLD_SERVER: u64 = CAPABILITY_HOST_MIGRATION | CAPABILITY_TYPED_REQUESTS;
+
+    fn app(server_capabilities: Option<u64>) -> (App, mpsc::UnboundedReceiver<ClientMessage>) {
+        let (command_tx, command_rx) = mpsc::unbounded_channel();
+        let (_event_tx, event_rx) = mpsc::unbounded_channel();
+        let (_signal_tx, signal_rx) = mpsc::unbounded_channel();
+        let mut app = App::new();
+        app.insert_resource(LobbyConnection {
+            command_tx,
+            event_rx: std::sync::Mutex::new(event_rx),
+            signal_rx: std::sync::Mutex::new(signal_rx),
+            local_player_uuid: None,
+            signalling_lost: false,
+            announced_name: String::new(),
+            server_outdated: false,
+            server_capabilities,
+            unanswered: Default::default(),
+            next_keep_alive_at: std::time::Duration::ZERO,
+        })
+        .insert_resource(crate::WebrtcRuntime {
+            runtime: tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap(),
+            server_url: String::new(),
+            max_players: 8,
+            ice_servers: crate::IceServers::none(),
+            join_timeout: None,
+            game: String::new(),
+            reconnect_within: None,
+        })
+        .add_systems(Update, (create_lobby, publish_lobby_visibility));
+        (app, command_rx)
+    }
+
+    fn sent(rx: &mut mpsc::UnboundedReceiver<ClientMessage>) -> Vec<ClientMessage> {
+        std::iter::from_fn(|| rx.try_recv().ok()).collect()
+    }
+
+    fn requested(app: &mut App, visibility: LobbyVisibility) -> Entity {
+        app.world_mut()
+            .spawn((PendingLobby, RequestLobby, Host, visibility))
+            .id()
+    }
+
+    #[test]
+    fn a_listed_lobby_is_asked_for_at_once_the_way_every_server_understands() {
+        let (mut app, mut rx) = app(None);
+        requested(&mut app, LobbyVisibility::Public);
+        app.update();
+        assert!(matches!(
+            sent(&mut rx).as_slice(),
+            [ClientMessage::CreateLobbyRequest { .. }]
+        ));
+    }
+
+    #[test]
+    fn an_unlisted_lobby_waits_for_the_servers_hello_then_asks_for_it() {
+        let (mut app, mut rx) = app(None);
+        requested(&mut app, LobbyVisibility::Private);
+        app.update();
+        assert!(
+            sent(&mut rx).is_empty(),
+            "asked before the server said hello"
+        );
+
+        app.world_mut()
+            .resource_mut::<LobbyConnection>()
+            .server_capabilities = Some(CAPABILITIES);
+        app.update();
+        assert!(matches!(
+            sent(&mut rx).as_slice(),
+            [ClientMessage::CreateLobbyWithVisibility { listed: false, .. }]
+        ));
+        app.update();
+        assert!(sent(&mut rx).is_empty(), "asked twice");
+    }
+
+    #[test]
+    fn on_a_server_without_visibility_an_unlisted_lobby_is_hosted_listed_and_says_so() {
+        let (mut app, mut rx) = app(Some(OLD_SERVER));
+        let lobby = requested(&mut app, LobbyVisibility::Private);
+        app.update();
+        assert!(matches!(
+            sent(&mut rx).as_slice(),
+            [ClientMessage::CreateLobbyRequest { .. }]
+        ));
+        assert_eq!(
+            app.world().get::<LobbyVisibility>(lobby),
+            Some(&LobbyVisibility::Public)
+        );
+    }
+
+    fn hosted(app: &mut App, visibility: LobbyVisibility, on_server: bool) -> Entity {
+        app.world_mut()
+            .spawn((
+                Lobby,
+                Host,
+                visibility,
+                ServerListing {
+                    listed: Some(on_server),
+                    asked: None,
+                },
+            ))
+            .id()
+    }
+
+    #[test]
+    fn a_change_is_sent_once_and_not_again_while_it_is_on_its_way() {
+        let (mut app, mut rx) = app(Some(CAPABILITIES));
+        let lobby = hosted(&mut app, LobbyVisibility::Public, true);
+        app.update();
+        assert!(sent(&mut rx).is_empty(), "sent what the server already has");
+
+        *app.world_mut().get_mut::<LobbyVisibility>(lobby).unwrap() = LobbyVisibility::Private;
+        app.update();
+        app.update();
+        assert!(matches!(
+            sent(&mut rx).as_slice(),
+            [ClientMessage::SetLobbyListed { listed: false, .. }]
+        ));
+    }
+
+    #[test]
+    fn on_a_server_without_visibility_a_host_is_put_back_to_public() {
+        let (mut app, mut rx) = app(Some(OLD_SERVER));
+        let lobby = hosted(&mut app, LobbyVisibility::Private, true);
+        app.update();
+        assert!(sent(&mut rx).is_empty());
+        assert_eq!(
+            app.world().get::<LobbyVisibility>(lobby),
+            Some(&LobbyVisibility::Public)
+        );
     }
 }

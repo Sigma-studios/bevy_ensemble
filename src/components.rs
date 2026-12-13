@@ -55,9 +55,9 @@ pub struct PendingLobby;
 
 /// Marks a lobby entity that has been requested for creation by the local player.
 ///
-/// Spawned alongside [`PendingLobby`] and [`Host`] when a [`StartHosting`](crate::StartHosting)
-/// message is processed. The platform backend observes entities with this component
-/// to initiate the actual lobby creation on the network.
+/// Spawned alongside [`PendingLobby`] and [`Host`] when a
+/// [`StartHosting`](struct@crate::StartHosting) message is processed. The platform backend
+/// observes entities with this component to initiate the actual lobby creation on the network.
 ///
 /// Removed by the platform backend once the lobby is created.
 #[derive(Component)]
@@ -166,6 +166,42 @@ pub struct PublicLobbyInfo {
     pub player_count: u32,
     /// Maximum number of players allowed.
     pub max_players: u32,
+}
+
+/// Whether a lobby is listed for anybody to find, or reachable only by its code.
+///
+/// On the lobby entity of the host from the moment [`StartHosting`](struct@crate::StartHosting)
+/// spawns it, holding what the host asked for: write
+/// [`SetLobbyVisibility`](crate::SetLobbyVisibility) to change it, and the backend carries the
+/// change to the platform. A backend that finds the platform cannot do what was asked puts back
+/// what the lobby actually is — a WebRTC signalling server older than lobby visibility lists every
+/// lobby, so a host on one is put back to `Public` with a warning.
+///
+/// On a client it is what the platform last said about the lobby, where the platform says: the
+/// WebRTC backend inserts it from the signalling server; the Steam backend does not, so a Steam
+/// client has none.
+///
+/// Private is not secret. The code is four letters and anybody holding it can join; what changes
+/// is only that nobody stumbles on the lobby in a listing.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LobbyVisibility {
+    /// Listed: shows up in [`PublicLobbies`] for every peer of the same game.
+    #[default]
+    Public,
+    /// Not listed: joined only through its code, or a link carrying it.
+    Private,
+}
+
+impl LobbyVisibility {
+    /// Whether a lobby of this visibility appears in listings.
+    pub const fn is_listed(self) -> bool {
+        matches!(self, Self::Public)
+    }
+
+    /// The visibility of a lobby that is, or is not, listed.
+    pub const fn from_listed(listed: bool) -> Self {
+        if listed { Self::Public } else { Self::Private }
+    }
 }
 
 /// Resource containing the list of publicly available lobbies.

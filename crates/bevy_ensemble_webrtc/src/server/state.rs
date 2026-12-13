@@ -91,6 +91,10 @@ pub struct LobbyState {
     /// host that cannot be told [`HostChanged`](ServerMessage::HostChanged) is running a build
     /// whose members cannot be told it either.
     pub host_migration: bool,
+    /// Whether [`ServerMessage::LobbyList`] shows this lobby. A lobby that is not listed is
+    /// joined only by its code. True unless the host asked otherwise, which is all a host older
+    /// than [`CAPABILITY_LOBBY_VISIBILITY`](crate::protocol::CAPABILITY_LOBBY_VISIBILITY) can do.
+    pub listed: bool,
 }
 
 pub struct ConnectionHandle {

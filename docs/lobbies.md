@@ -33,7 +33,8 @@ Join request (backend-specific)
 
 ## Creating a Lobby (Hosting)
 
-Write a `StartHosting` message to create a new hosted lobby:
+Write a `StartHosting` message to create a new hosted lobby (listed — see
+[Public and Private Lobbies](#public-and-private-lobbies) for one that is not):
 
 ```rust,ignore
 fn start_hosting(mut writer: MessageWriter<StartHosting>) {
@@ -44,6 +45,51 @@ fn start_hosting(mut writer: MessageWriter<StartHosting>) {
 This spawns an entity with `(PendingLobby, RequestLobby, Host)`. The platform backend observes `RequestLobby` and initiates network lobby creation. Once the platform confirms, it removes `PendingLobby` and `RequestLobby`, then adds `Lobby`.
 
 Only one hosted lobby is allowed at a time. Additional `StartHosting` messages are ignored while one exists.
+
+## Public and Private Lobbies
+
+A lobby is **public** — listed in [`PublicLobbies`](#querying-lobbies) for anybody running the same
+game — unless it is hosted **private**, which keeps it out of every listing: it is joined only by
+its code, or a link that carries it (`?room=ABCD` with `JoinFromUrlPlugin`).
+
+```rust,ignore
+fn host_privately(mut writer: MessageWriter<StartHosting>) {
+    writer.write(StartHosting::private());
+    // `StartHosting` alone is `StartHosting::public()`, as it always was.
+}
+
+// The host can switch it either way while the lobby runs, or while it is still being created.
+fn make_public(mut writer: MessageWriter<SetLobbyVisibility>) {
+    writer.write(SetLobbyVisibility(LobbyVisibility::Public));
+}
+
+// What it is now.
+fn show(lobby: Option<Single<&LobbyVisibility, With<Lobby>>>) {
+    if let Some(visibility) = lobby {
+        println!("{:?}", *visibility);
+    }
+}
+```
+
+`LobbyVisibility` is a component on the lobby entity. On the host it is what the host asked for,
+from `StartHosting` on; `SetLobbyVisibility` changes it, and is ignored on a peer that hosts
+nothing. The backend carries it to the platform:
+
+| Backend | `Public` | `Private` | On a client |
+|---|---|---|---|
+| WebRTC | listed by the signalling server | left out of `LobbyList`; joined by code | from the server's `LobbyListed` |
+| Steam | `FriendsOnly`, as every Steam lobby was | Steam's `Private`: hidden from friends, joined by invite | not present |
+| Loopback | — | — | not present |
+
+Private is not secret: the code is four letters, and anybody holding it can join. It only means
+nobody finds the lobby by browsing.
+
+On WebRTC a private lobby needs a signalling server that has lobby visibility (see
+`deploying.md`). Against an older server the lobby is hosted listed, with a warning, and the
+host's `LobbyVisibility` is put back to `Public`, so it never claims a privacy the lobby does not
+have. An unlisted lobby is only asked for once the server's hello has said whether it can do it,
+which on a working connection is long before anybody presses Host. A lobby that changes host keeps
+its visibility, and the new host can switch it.
 
 ## Joining a Lobby
 

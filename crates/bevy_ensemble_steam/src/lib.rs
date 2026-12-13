@@ -2,9 +2,9 @@ use bevy::prelude::*;
 use bevy_ensemble::{
     AwaitingHost, EnsembleAppExt, EnsembleTransportAppExt, Host, HostLost, HostMigratable,
     HostUuid, Instant, Lobby, LobbyClient, LobbyClientPlayerUuid, LobbyJoinFailed, LobbyLeft,
-    LobbyLeftReason, LobbyParticipantOf, LocalMultiplayerPlayerId, MessageAuthority, NewHostNamed,
-    ParticipantDeparted, PendingLobby, RequestLobby, SerializedLobbyPacket, decode_ensemble_packet,
-    encode_ensemble_message,
+    LobbyLeftReason, LobbyParticipantOf, LobbyVisibility, LocalMultiplayerPlayerId,
+    MessageAuthority, NewHostNamed, ParticipantDeparted, PendingLobby, RequestLobby,
+    SerializedLobbyPacket, decode_ensemble_packet, encode_ensemble_message,
 };
 
 /// The `bevy-steamworks` this crate is built against.
@@ -242,6 +242,7 @@ impl Plugin for BevyEnsembleSteamPlugin {
             (
                 populate_friend_lobbies,
                 create_lobby,
+                publish_lobby_visibility,
                 join_requested_lobbies,
                 react_to_events,
                 follow_lobby_owner
@@ -431,11 +432,62 @@ fn setup_join_policy(steam_client: Res<Client>, current_lobby: Res<CurrentSteamL
         });
 }
 
-fn create_lobby(steam_client: Res<Client>, lobbies: Query<(), (Added<RequestLobby>, With<Host>)>) {
-    for _ in lobbies.iter() {
-        steam_client
-            .matchmaking()
-            .create_lobby(LobbyType::FriendsOnly, MAX_LOBBY_PLAYERS, |_| {});
+/// The Steam lobby type a [`LobbyVisibility`] is hosted as.
+///
+/// `Public` is `FriendsOnly`, which is what every lobby was before visibility existed: it is what
+/// this backend's discovery — friends' lobbies — finds, and Steam's own `Public` would put the
+/// lobby in the global matchmaking search, which nothing here reads. `Private` is Steam's
+/// `Private`: friends do not see it, and it is joined through an invite.
+fn steam_lobby_type(visibility: LobbyVisibility) -> LobbyType {
+    match visibility {
+        LobbyVisibility::Public => LobbyType::FriendsOnly,
+        LobbyVisibility::Private => LobbyType::Private,
+    }
+}
+
+fn create_lobby(
+    steam_client: Res<Client>,
+    lobbies: Query<Option<&LobbyVisibility>, (Added<RequestLobby>, With<Host>)>,
+) {
+    for visibility in lobbies.iter() {
+        steam_client.matchmaking().create_lobby(
+            steam_lobby_type(visibility.copied().unwrap_or_default()),
+            MAX_LOBBY_PLAYERS,
+            |_| {},
+        );
+    }
+}
+
+/// Carry a change to the hosted lobby's [`LobbyVisibility`] to Steam.
+///
+/// Only the host has the component on Steam: a member is not told the lobby's type, so a member
+/// promoted to host has none until the game writes `SetLobbyVisibility`, and the lobby keeps the
+/// type Steam already has for it.
+fn publish_lobby_visibility(
+    lobbies: Query<
+        (&LobbySteamId, &LobbyVisibility),
+        (With<Host>, With<Lobby>, Changed<LobbyVisibility>),
+    >,
+) {
+    for (lobby, visibility) in lobbies.iter() {
+        if !set_lobby_type(lobby.0, *visibility) {
+            warn!(
+                "Steam refused to change lobby {:?} to {visibility:?}",
+                lobby.0
+            );
+        }
+    }
+}
+
+/// Raw FFI, like [`request_lobby_data`]: the safe wrapper has no `SetLobbyType`.
+fn set_lobby_type(lobby_id: LobbyId, visibility: LobbyVisibility) -> bool {
+    let lobby_type = match visibility {
+        LobbyVisibility::Public => steamworks_sys::ELobbyType::k_ELobbyTypeFriendsOnly,
+        LobbyVisibility::Private => steamworks_sys::ELobbyType::k_ELobbyTypePrivate,
+    };
+    unsafe {
+        let mm = steamworks_sys::SteamAPI_SteamMatchmaking_v009();
+        steamworks_sys::SteamAPI_ISteamMatchmaking_SetLobbyType(mm, lobby_id.raw(), lobby_type)
     }
 }
 

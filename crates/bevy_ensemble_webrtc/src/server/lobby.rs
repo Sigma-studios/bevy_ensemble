@@ -13,8 +13,8 @@ use dashmap::Entry;
 use rand::Rng;
 
 use crate::protocol::{
-    CAPABILITY_HOST_MIGRATION, LobbyInfo, RequestId, ServerMessage, SignallingError,
-    normalize_lobby_code,
+    CAPABILITY_HOST_MIGRATION, CAPABILITY_LOBBY_VISIBILITY, LobbyInfo, RequestId, ServerMessage,
+    SignallingError, normalize_lobby_code,
 };
 
 use super::state::{LobbyState, ServerState};
@@ -63,10 +63,18 @@ fn migratable(state: &ServerState, lobby_id: u64) -> ServerMessage {
     }
 }
 
+fn listing_of(lobby: &LobbyState) -> ServerMessage {
+    ServerMessage::LobbyListed {
+        lobby_id: lobby.lobby_id,
+        listed: lobby.listed,
+    }
+}
+
 /// Create a lobby hosted by `host_uuid`.
 ///
 /// `request` is the id of a typed request, answered with [`ServerMessage::LobbyCreatedFor`];
-/// `None` is the untyped `CreateLobby`, answered as it always was.
+/// `None` is the untyped `CreateLobby`, answered as it always was. `listed` is false only for a
+/// host that asked for it with `CreateLobbyWithVisibility`.
 ///
 /// `Ok` once the host has been sent everything it is owed; `Err` is the refusal to send back.
 pub fn create_lobby(
@@ -74,6 +82,7 @@ pub fn create_lobby(
     host_uuid: u128,
     max_players: u32,
     request: Option<RequestId>,
+    listed: bool,
 ) -> Result<(), SignallingError> {
     let (host_name, host_migration, game) = {
         let conn = state
@@ -108,6 +117,7 @@ pub fn create_lobby(
                 max_players,
                 game,
                 host_migration,
+                listed,
             }),
             Entry::Occupied(_) => continue,
         };
@@ -130,6 +140,9 @@ pub fn create_lobby(
         );
         if lobby.host_migration {
             state.send_to(host_uuid, migratable(state, lobby_id));
+        }
+        if state.declares(host_uuid, CAPABILITY_LOBBY_VISIBILITY) {
+            state.send_to(host_uuid, listing_of(&lobby));
         }
         return Ok(());
     }
@@ -206,7 +219,48 @@ pub fn join_lobby(
     if lobby.host_migration && joiner_migrates {
         state.send_to(player_uuid, migratable(state, lobby_id));
     }
+    if state.declares(player_uuid, CAPABILITY_LOBBY_VISIBILITY) {
+        state.send_to(player_uuid, listing_of(&lobby));
+    }
     Ok(())
+}
+
+/// List the lobby `host_uuid` hosts, or stop listing it, and tell every member that can be told.
+///
+/// Ignored, with a warning, from a connection that hosts no lobby: a member cannot change how its
+/// host's lobby is listed. A host asking for what the lobby already is is still answered, so the
+/// asker hears the truth whatever it believed.
+pub fn set_lobby_listed(state: &ServerState, host_uuid: u128, listed: bool) {
+    let Some(lobby_id) = state
+        .connections
+        .get(&host_uuid)
+        .and_then(|conn| conn.lobby_id)
+    else {
+        tracing::warn!("Ignoring SetLobbyListed from {host_uuid}: it is in no lobby");
+        return;
+    };
+    let Some(mut lobby) = state.lobbies.get_mut(&lobby_id) else {
+        return;
+    };
+    if lobby.host_uuid != host_uuid {
+        tracing::warn!(
+            "Ignoring SetLobbyListed from {host_uuid}: it does not host lobby {lobby_id}"
+        );
+        return;
+    }
+    if lobby.listed != listed {
+        tracing::info!(
+            "Lobby {lobby_id} is {} now",
+            if listed { "listed" } else { "unlisted" }
+        );
+    }
+    lobby.listed = listed;
+    let message = listing_of(&lobby);
+    for &uuid in &lobby.members {
+        if state.declares(uuid, CAPABILITY_LOBBY_VISIBILITY) {
+            state.send_to(uuid, message.clone());
+        }
+    }
 }
 
 pub fn join_lobby_by_code(
@@ -391,14 +445,16 @@ fn disconnect(state: &ServerState, members: &[u128], reason: &str) {
     }
 }
 
-/// Every lobby of `game`, and no other game's. See [`ClientMessage::DeclareGame`].
+/// Every listed lobby of `game`, and no other game's. See [`ClientMessage::DeclareGame`] and
+/// [`ClientMessage::SetLobbyListed`].
 ///
 /// [`ClientMessage::DeclareGame`]: crate::protocol::ClientMessage::DeclareGame
+/// [`ClientMessage::SetLobbyListed`]: crate::protocol::ClientMessage::SetLobbyListed
 pub fn list_lobbies(state: &ServerState, game: &str) -> ServerMessage {
     let lobbies = state
         .lobbies
         .iter()
-        .filter(|entry| entry.value().game == game)
+        .filter(|entry| entry.value().listed && entry.value().game == game)
         .map(|entry| {
             let lobby = entry.value();
             LobbyInfo {

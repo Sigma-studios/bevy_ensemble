@@ -4,6 +4,27 @@ One section per phase of the netcode overhaul, in the order they landed. Each na
 what to change in a consumer, and why. Both peers of a session must be built from the same
 commit; the join handshake enforces it from phase E2 onward.
 
+## Private lobbies
+
+A lobby can be hosted unlisted — out of every server browser, joined only through its code or a
+`?room=` link — and the host can switch it either way while it runs. Nothing breaks: a game that
+changes nothing hosts listed lobbies exactly as before. See *Public and Private Lobbies* in
+`lobbies.md`.
+
+- **New in the core:** `LobbyVisibility` (a component, `Public` or `Private`), the
+  `SetLobbyVisibility` request, and `StartHosting::private()` / `StartHosting { visibility }`.
+  `StartHosting` became a struct with a field; a constant of the same name keeps
+  `writer.write(StartHosting)` building and meaning a listed lobby. Code that *matched* on the unit
+  struct, or derived from it, is the only thing that can notice.
+- **WebRTC:** a new capability, `CAPABILITY_LOBBY_VISIBILITY`: two client messages and one server
+  message, appended (`CreateLobbyWithVisibility`, `SetLobbyListed`, `LobbyListed`). The client
+  sends them only to a server whose hello offers the bit, and the server sends `LobbyListed` only to
+  a client that declared it. Against a server older than this, a private lobby is hosted listed,
+  with a warning, and its `LobbyVisibility` is put back to `Public`. **Deploy the server** (see
+  `deploying.md`) for private lobbies to be private; every older client keeps working against it.
+- **Steam:** `Public` is `FriendsOnly`, as every Steam lobby was; `Private` is Steam's `Private`.
+- **Loopback:** nothing to do; the core keeps the component.
+
 ## webrtc-rs 0.21 on native
 
 `bevy_ensemble_sockets`' native backend is on webrtc-rs 0.21, the async layer over the sans-I/O

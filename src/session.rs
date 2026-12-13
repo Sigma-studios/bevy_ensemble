@@ -9,10 +9,11 @@
 //!
 //! | request | what a backend does with it |
 //! | --- | --- |
-//! | [`StartHosting`](crate::StartHosting) | open a lobby on the platform |
+//! | [`StartHosting`](struct@crate::StartHosting) | open a lobby on the platform |
 //! | [`RefreshLobbies`] | rediscover joinable lobbies and publish [`PublicLobbies`] |
 //! | [`JoinLobby`] | join the lobby with that id |
 //! | [`LeaveLobby`] | close platform connections and despawn the lobby entities |
+//! | [`SetLobbyVisibility`] | list the hosted lobby, or stop listing it |
 //!
 //! and [`PublicLobbies`] is the answer to "what can I join", in the same shape from every
 //! backend. Hosting already had a neutral request; these are the other three.
@@ -26,6 +27,9 @@
 //! [`JoinLobby`] carries the same `u64` a backend put in [`PublicLobbyInfo::lobby_id`]. It is
 //! opaque: a server-assigned id on WebRTC, a `LobbyId`'s raw bits on Steam. Menus should pass
 //! back what discovery handed them rather than construct one.
+//!
+//! `SetLobbyVisibility` is applied to the lobby's [`LobbyVisibility`](crate::LobbyVisibility) by the
+//! core; a backend reads that component rather than the message.
 //!
 //! [`claim_transport`]: crate::EnsembleTransportAppExt::claim_transport
 //! [`PublicLobbies`]: crate::PublicLobbies
@@ -89,6 +93,15 @@ pub struct LeaveLobby;
 #[derive(Message, Debug, Clone, Copy)]
 pub struct CloseLobby;
 
+/// Change whether the lobby this peer hosts is listed. See
+/// [`LobbyVisibility`](crate::LobbyVisibility).
+///
+/// Applied to the host's lobby entity — pending or created — by the core, and carried to the
+/// platform by the backend. Ignored, with a warning, on a peer that hosts nothing: a client cannot
+/// change how its host's lobby is listed.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetLobbyVisibility(pub crate::LobbyVisibility);
+
 /// Registers the backend-neutral session requests.
 ///
 /// Added by [`EnsemblePlugin`](crate::EnsemblePlugin), so a game and a backend can both assume
@@ -98,6 +111,7 @@ pub(crate) fn register_session_messages(app: &mut App) {
         .add_message::<JoinLobby>()
         .add_message::<LeaveLobby>()
         .add_message::<CloseLobby>()
+        .add_message::<SetLobbyVisibility>()
         .add_message::<LobbyJoinFailed>()
         .add_message::<LobbyLeft>();
 }

@@ -9,10 +9,14 @@
 use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
-use bevy_ensemble::{EnsemblePlugin, LeaveLobby, Lobby, PublicLobbies, StartHosting};
+use bevy_ensemble::{
+    EnsemblePlugin, LeaveLobby, Lobby, LobbyVisibility, PendingLobby, PublicLobbies,
+    SetLobbyVisibility, StartHosting,
+};
 use bevy_ensemble_webrtc::server::test_support::SignallingServer;
 use bevy_ensemble_webrtc::{
-    BevyEnsembleWebrtcPlugin, IceServers, LobbyWebrtcCode, SignallingAppExt, SignallingDisplayName,
+    BevyEnsembleWebrtcPlugin, IceServers, JoinWebrtcLobbyByCode, LobbyWebrtcCode, LobbyWebrtcId,
+    RefreshLobbyList, SignallingAppExt, SignallingDisplayName,
 };
 
 const SETTLE: Duration = Duration::from_secs(20);
@@ -82,7 +86,11 @@ fn listed(app: &App) -> Vec<(String, String)> {
 }
 
 fn host(apps: &mut Vec<App>, peer: usize) -> String {
-    apps[peer].world_mut().write_message(StartHosting);
+    host_as(apps, peer, StartHosting)
+}
+
+fn host_as(apps: &mut Vec<App>, peer: usize, request: StartHosting) -> String {
+    apps[peer].world_mut().write_message(request);
     assert!(
         run_until(apps, SETTLE, |apps| code(&mut apps[peer]).is_some()),
         "the server never created the lobby"
@@ -217,4 +225,87 @@ fn the_listing_follows_the_name_a_game_keeps_for_its_player() {
         "the listing kept {:?}",
         listed(&apps[1])
     );
+}
+
+/// The visibility on this peer's lobby entity, pending or not.
+fn visibility(app: &mut App) -> Option<LobbyVisibility> {
+    let world = app.world_mut();
+    world
+        .query_filtered::<&LobbyVisibility, Or<(With<Lobby>, With<PendingLobby>)>>()
+        .iter(world)
+        .next()
+        .copied()
+}
+
+/// Refresh `peer`'s listing until it holds `expected`.
+fn listing_becomes(apps: &mut Vec<App>, peer: usize, expected: &[String]) -> bool {
+    run_until(apps, SETTLE, |apps| {
+        apps[peer].world_mut().write_message(RefreshLobbyList);
+        listed(&apps[peer])
+            .into_iter()
+            .map(|(code, _)| code)
+            .collect::<Vec<_>>()
+            == expected
+    })
+}
+
+/// A private lobby is in nobody's server browser, and its code still gets a player in.
+#[test]
+fn a_private_lobby_is_not_listed_and_is_joined_by_its_code() {
+    let server = SignallingServer::start();
+    let mut apps = vec![app(&server, "ava"), app(&server, "cy")];
+    let private = host_as(&mut apps, 0, StartHosting::private());
+    let public = host(&mut apps, 1);
+    assert_eq!(visibility(&mut apps[0]), Some(LobbyVisibility::Private));
+    assert_eq!(visibility(&mut apps[1]), Some(LobbyVisibility::Public));
+
+    apps.push(app(&server, "bo"));
+    assert!(
+        listing_becomes(&mut apps, 2, std::slice::from_ref(&public)),
+        "the listing was {:?}",
+        listed(&apps[2])
+    );
+
+    // The server's answer is all this needs: the WebRTC half of the join is not under test.
+    apps[2]
+        .world_mut()
+        .write_message(JoinWebrtcLobbyByCode(private.to_lowercase()));
+    assert!(
+        run_until(&mut apps, SETTLE, |apps| {
+            let world = apps[2].world_mut();
+            world
+                .query::<(&LobbyWebrtcId, &LobbyVisibility)>()
+                .iter(world)
+                .any(|(_, visibility)| *visibility == LobbyVisibility::Private)
+        }),
+        "the joiner was never told it is in a private lobby"
+    );
+}
+
+/// A host makes its lobby private and public again while it runs, and the listing follows.
+#[test]
+fn a_host_can_make_its_lobby_private_and_public_again() {
+    let server = SignallingServer::start();
+    let mut apps = vec![app(&server, "ava"), app(&server, "bo")];
+    let code = host(&mut apps, 0);
+    assert!(listing_becomes(&mut apps, 1, std::slice::from_ref(&code)));
+
+    apps[0]
+        .world_mut()
+        .write_message(SetLobbyVisibility(LobbyVisibility::Private));
+    assert!(
+        listing_becomes(&mut apps, 1, &[]),
+        "the lobby stayed listed: {:?}",
+        listed(&apps[1])
+    );
+    assert_eq!(visibility(&mut apps[0]), Some(LobbyVisibility::Private));
+
+    apps[0]
+        .world_mut()
+        .write_message(SetLobbyVisibility(LobbyVisibility::Public));
+    assert!(
+        listing_becomes(&mut apps, 1, std::slice::from_ref(&code)),
+        "the lobby was never listed again"
+    );
+    assert_eq!(visibility(&mut apps[0]), Some(LobbyVisibility::Public));
 }

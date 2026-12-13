@@ -151,6 +151,7 @@ pub use registry::{
 pub use route::PeerRoute;
 pub use session::{
     CloseLobby, JoinLobby, LeaveLobby, LobbyJoinFailed, LobbyLeft, LobbyLeftReason, RefreshLobbies,
+    SetLobbyVisibility,
 };
 pub use transport::{EnsembleTransportAppExt, TransportBackend};
 pub use types::*;
@@ -268,6 +269,7 @@ impl Plugin for EnsemblePlugin {
                     handshake::verify_protocol,
                     handshake::verify_promoted_peers,
                     systems::spawn_host_lobby,
+                    systems::apply_lobby_visibility_requests.after(systems::spawn_host_lobby),
                     systems::publish_host_uuid,
                     systems::add_host_lobby_participant,
                     systems::sync_host_lobby_participant_identity,

@@ -149,6 +149,22 @@ timeout plus 30 s for a new host, because a host that stops answering without cl
 only replaced once the server's idle timeout ends its connection. That is 60 s by default (90 s of
 waiting in all); a server run with a shorter `Limits::idle_timeout` shortens the wait.
 
+### Private lobbies
+
+Lobby visibility (`CAPABILITY_LOBBY_VISIBILITY`) is the third capability. Every lobby is listed
+unless its host asked otherwise, and only a host that declared the bit can ask:
+
+| Server | Host's build | Hosting a private lobby… | A joiner by code, any build |
+|---|---|---|---|
+| new | declares | is unlisted, and can be switched either way | gets in |
+| new | old | cannot be asked for: every lobby is listed | gets in |
+| old | declares | is hosted listed, with a warning; `LobbyVisibility` reads `Public` | gets in |
+| old | old | cannot be asked for | gets in |
+
+`LobbyListed` is only sent to a connection that declared the bit, so an older client in a new
+server's private lobby is told nothing it cannot decode. Deploy the server first, as before: until
+it is, a new client's private lobbies are listed.
+
 ## Checking it works
 
 Startup must log **two** lines, not one:

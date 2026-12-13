@@ -77,6 +77,15 @@ pub(crate) enum LobbyEvent {
         code: String,
         members: Vec<u128>,
     },
+    /// What the server said it understands, in its [`ServerMessage::ServerHello`].
+    ServerCapabilities {
+        capabilities: u64,
+    },
+    /// Whether the lobby this peer is in is listed. See [`ServerMessage::LobbyListed`].
+    LobbyListed {
+        lobby_id: u64,
+        listed: bool,
+    },
     /// The WebSocket to the signalling server is gone: it closed, errored, or never opened.
     ///
     /// Not sent when this side dropped the connection itself (a rebuild after leaving a lobby)
@@ -110,6 +119,9 @@ pub struct LobbyConnection {
     /// connection is refused here, with a reason, instead of being sent to a server that would
     /// drop it unread.
     pub server_outdated: bool,
+    /// The `CAPABILITY_*` bits the server offered in its hello on this connection; `None` until it
+    /// has said hello. What decides whether a request that only a newer server can decode is sent.
+    pub server_capabilities: Option<u64>,
     /// Requests sent on this connection that could still be refused for being over a rate limit,
     /// and so sent again. See [`LobbyConnection::send_request`].
     pub(crate) unanswered: bevy::platform::collections::HashMap<RequestId, Unanswered>,
@@ -170,6 +182,17 @@ impl LobbyConnection {
         unanswered.retry_at =
             Some(bevy_ensemble::Instant::now() + crate::systems::RATE_LIMITED_RETRY_DELAY);
         true
+    }
+
+    /// Whether this server can keep a lobby out of its listing
+    /// ([`CAPABILITY_LOBBY_VISIBILITY`](crate::protocol::CAPABILITY_LOBBY_VISIBILITY)); `None`
+    /// until it has said.
+    pub(crate) fn lists_on_request(&self) -> Option<bool> {
+        if self.server_outdated {
+            return Some(false);
+        }
+        self.server_capabilities
+            .map(|capabilities| capabilities & crate::protocol::CAPABILITY_LOBBY_VISIBILITY != 0)
     }
 
     /// `request` is settled, one way or another: it will never be sent again.
@@ -296,6 +319,10 @@ pub(crate) fn dispatch_server_message(
             } else {
                 outdated(knowledge);
             }
+            let _ = lobby_event_tx.send(LobbyEvent::ServerCapabilities { capabilities });
+        }
+        ServerMessage::LobbyListed { lobby_id, listed } => {
+            let _ = lobby_event_tx.send(LobbyEvent::LobbyListed { lobby_id, listed });
         }
         ServerMessage::LobbyCreatedFor {
             request,
@@ -391,6 +418,7 @@ mod retry_tests {
             signalling_lost: false,
             announced_name: String::new(),
             server_outdated: false,
+            server_capabilities: None,
             unanswered: Default::default(),
             next_keep_alive_at: std::time::Duration::ZERO,
         };
