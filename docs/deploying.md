@@ -147,7 +147,10 @@ against a new server is never sent anything it cannot read.
 The WebRTC client declares it from E5d. A member of a migratable lobby waits up to the server's idle
 timeout plus 30 s for a new host, because a host that stops answering without closing its socket is
 only replaced once the server's idle timeout ends its connection. That is 60 s by default (90 s of
-waiting in all); a server run with a shorter `Limits::idle_timeout` shortens the wait.
+waiting in all); a server run with a shorter `Limits::idle_timeout` shortens the wait. A host whose
+game is frozen but whose socket still answers the server's Pings is not closed until
+`app_silence_timeout` (5 min; see *Silent connections*), so a member waiting on one gives up
+before the server names a successor.
 
 ### Private lobbies
 
@@ -164,6 +167,26 @@ unless its host asked otherwise, and only a host that declared the bit can ask:
 `LobbyListed` is only sent to a connection that declared the bit, so an older client in a new
 server's private lobby is told nothing it cannot decode. Deploy the server first, as before: until
 it is, a new client's private lobbies are listed.
+
+## Silent connections
+
+A connection can go quiet two ways, and the server treats them differently. The limits are fields
+of `Limits` (`ServerState::with_limits`); a deployment gets the defaults.
+
+| Silence | Default | What happens |
+|---|---|---|
+| No frame at all | `ping_after` 45 s | The server sends a WebSocket Ping. |
+| No frame at all, Pong included | `idle_timeout` 60 s | Closed; the player leaves its lobby (migrating or ending it). |
+| No application message (anything but Ping / Pong; `KeepAlive` counts) | `unlist_after` 60 s | A lobby it hosts is left out of `LobbyList` until it sends one; still joinable by code. |
+| No application message | `app_silence_timeout` 5 min | Closed, however it answers Pings, the same way as at the idle timeout. |
+
+The client sends `KeepAlive` every 20 s, but from its frame loop, which a hidden browser tab or a
+minimised window freezes. Browsers and tungstenite answer Pings below the application, so a frozen
+client keeps its connection — and its lobby — for up to five minutes instead of one, unlisted
+after the first. A hidden tab updating about once a second still sends a `KeepAlive` every ~80 s
+and keeps it indefinitely. A dead peer is still closed at 60 s. Pings and Pongs are not charged to
+the rate limiter. `ping_after` not shorter than `idle_timeout` turns the Ping off, which is the
+old behaviour.
 
 ## Checking it works
 

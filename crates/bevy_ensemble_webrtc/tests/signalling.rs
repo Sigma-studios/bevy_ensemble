@@ -287,6 +287,171 @@ async fn a_keepalive_keeps_an_idle_connection_open() {
     }
 }
 
+/// Short stand-ins for the deployment's silence limits: pinged after 0.4 s of nothing, closed at
+/// 1 s of nothing, de-listed at 1 s and closed at 2.5 s without an application message.
+fn short_silences() -> Limits {
+    Limits {
+        idle_timeout: Duration::from_secs(1),
+        ping_after: Duration::from_millis(400),
+        unlist_after: Duration::from_secs(1),
+        app_silence_timeout: Duration::from_millis(2500),
+        ..Limits::default()
+    }
+}
+
+/// What a client whose game is frozen does: send nothing, but keep reading the socket, which is
+/// what has tungstenite answer the server's Pings — as a browser does below a hidden tab's page.
+/// For `period`, or until the server closes the connection.
+///
+/// Returns whether it was closed, and how many Pings arrived.
+async fn read_silently(ws: &mut Ws, period: Duration) -> (bool, usize) {
+    let deadline = tokio::time::Instant::now() + period;
+    let mut pings = 0;
+    loop {
+        match tokio::time::timeout_at(deadline, ws.next()).await {
+            Err(_) => return (false, pings),
+            Ok(Some(Ok(Message::Ping(_)))) => pings += 1,
+            Ok(Some(Ok(Message::Close(_)))) | Ok(Some(Err(_))) | Ok(None) => {
+                return (true, pings);
+            }
+            Ok(Some(Ok(other))) => panic!("a silent client was sent {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_silent_client_that_answers_pings_stays_connected() {
+    let server = SignallingServer::start_with(short_silences());
+    let (mut host, _) = player(&server, "frozen").await;
+    create_lobby(&mut host, 4).await;
+
+    // Twice the idle timeout without a message, the socket answering Pings all the while.
+    let (closed, pings) = read_silently(&mut host, Duration::from_secs(2)).await;
+    assert!(!closed, "a client answering Pings was closed");
+    assert!(pings >= 2, "expected a Ping per silence, got {pings}");
+
+    // And it is still served.
+    match list_lobbies(&mut host).await {
+        ServerMessage::LobbyList { lobbies } => assert_eq!(lobbies.len(), 1),
+        other => panic!("expected LobbyList, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_silent_client_that_does_not_answer_pings_is_closed() {
+    let server = SignallingServer::start_with(short_silences());
+    let (mut host, _) = player(&server, "dead").await;
+    create_lobby(&mut host, 4).await;
+
+    // Not even reading, so nothing answers the Ping: closed at the idle timeout, 1 s.
+    tokio::time::sleep(Duration::from_millis(1600)).await;
+    let (mut other, _) = player(&server, "other").await;
+    match list_lobbies(&mut other).await {
+        ServerMessage::LobbyList { lobbies } => {
+            assert!(
+                lobbies.is_empty(),
+                "dead host's lobby survived: {lobbies:?}"
+            )
+        }
+        other => panic!("expected LobbyList, got {other:?}"),
+    }
+
+    // What was waiting on the socket: the Ping it never answered, then the close.
+    let (closed, pings) = read_silently(&mut host, SILENCE).await;
+    assert!(closed, "the silent client's connection is still open");
+    assert_eq!(pings, 1, "expected one unanswered Ping before the close");
+}
+
+#[tokio::test]
+async fn a_client_that_only_answers_pings_is_closed_at_the_hard_cap() {
+    let server = SignallingServer::start_with(short_silences());
+    let (mut host, _) = player(&server, "frozen forever").await;
+    create_lobby(&mut host, 4).await;
+
+    // Pings answered, so the idle timeout never ends it...
+    let (closed, _) = read_silently(&mut host, Duration::from_secs(2)).await;
+    assert!(!closed, "closed before the hard cap");
+    // ...but 2.5 s without an application message does.
+    let (closed, _) = read_silently(&mut host, Duration::from_secs(2)).await;
+    assert!(
+        closed,
+        "a client sending nothing but Pongs outlived the hard cap"
+    );
+
+    // Through the same door as an idle close: the lobby goes with it.
+    let (mut other, _) = player(&server, "other").await;
+    match list_lobbies(&mut other).await {
+        ServerMessage::LobbyList { lobbies } => {
+            assert!(
+                lobbies.is_empty(),
+                "frozen host's lobby survived: {lobbies:?}"
+            )
+        }
+        other => panic!("expected LobbyList, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_quiet_hosts_lobby_is_unlisted_until_it_speaks_again() {
+    // De-listing alone: the idle timeout is far off, so nothing is pinged or closed.
+    let server = SignallingServer::start_with(Limits {
+        unlist_after: Duration::from_secs(1),
+        ..Limits::default()
+    });
+    let (mut host, _) = player(&server, "host").await;
+    let (_, code) = create_lobby(&mut host, 4).await;
+    let (mut browser, _) = player(&server, "browser").await;
+
+    let listed = async |ws: &mut Ws| match list_lobbies(ws).await {
+        ServerMessage::LobbyList { lobbies } => lobbies.len(),
+        other => panic!("expected LobbyList, got {other:?}"),
+    };
+    assert_eq!(listed(&mut browser).await, 1);
+
+    // A second and more without an application message from the host.
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    assert_eq!(
+        listed(&mut browser).await,
+        0,
+        "a quiet host's lobby was listed"
+    );
+
+    // Still joinable by its code.
+    let (mut joiner, _) = player(&server, "joiner").await;
+    match join_by_code(&mut joiner, &code).await {
+        ServerMessage::LobbyJoined { .. } => {}
+        other => panic!("expected LobbyJoined, got {other:?}"),
+    }
+
+    // A keep-alive from the host, and it is back.
+    send(&mut host, &ClientMessage::KeepAlive).await;
+    // The keep-alive has no answer to wait on; give it a moment to land.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        listed(&mut browser).await,
+        1,
+        "the host spoke but was not listed again"
+    );
+}
+
+#[tokio::test]
+async fn pings_are_not_rate_limited() {
+    let server = SignallingServer::start();
+    let limits = Limits::default();
+    let (mut ws, _) = player(&server, "pinger").await;
+
+    // Well past the point where that many messages would be refused, short of being closed.
+    for _ in 0..limits.message_burst as usize * 3 {
+        ws.send(Message::Ping(Default::default()))
+            .await
+            .expect("send a Ping");
+    }
+    match list_lobbies(&mut ws).await {
+        ServerMessage::LobbyList { .. } => {}
+        other => panic!("expected LobbyList after the Pings, got {other:?}"),
+    }
+}
+
 #[tokio::test]
 async fn a_flood_of_messages_is_rate_limited() {
     let server = SignallingServer::start();

@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use dashmap::DashMap;
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 
 use crate::protocol::{RequestId, ServerMessage};
 
@@ -11,11 +12,49 @@ use crate::protocol::{RequestId, ServerMessage};
 /// game client — one that sends twenty signalling messages a second sustained is misbehaving —
 /// and tight enough that a flood costs the flooder its connection rather than everyone their
 /// server.
+///
+/// # Two kinds of silence
+///
+/// A connection can be silent in two ways, and they mean different things:
+///
+/// - **Nothing at all** — not a frame, not a WebSocket Pong. The peer is dead, or its network is.
+///   [`ping_after`](Self::ping_after) and [`idle_timeout`](Self::idle_timeout) deal with that.
+/// - **No application message** — the socket answers Pings, but the game sends nothing, not even
+///   `KeepAlive`. A browser and tungstenite both answer a Ping below the application, so this is
+///   a client whose frame loop is frozen: a hidden browser tab, a minimised native build. It
+///   might come back. [`unlist_after`](Self::unlist_after) and
+///   [`app_silence_timeout`](Self::app_silence_timeout) deal with that.
+///
+/// The client's `KeepAlive` (every 20 s) is an application message, so a live game is never near
+/// either; a hidden tab updating about once a second still sends one every ~80 s.
 #[derive(Debug, Clone)]
 pub struct Limits {
-    /// A connection that sends nothing for this long is closed and its player leaves its lobby.
-    /// `KeepAlive` counts as sending something; that is what it is for.
+    /// A connection from which nothing at all arrives for this long — no message, and no Pong to
+    /// the Ping sent at [`ping_after`](Self::ping_after) — is closed, and its player leaves its
+    /// lobby. Any frame resets it: `KeepAlive`, any other message, or a Pong.
+    ///
+    /// Also what [`ServerMessage::LobbyMigratable`] announces, since it bounds how long a dead
+    /// host keeps its lobby.
     pub idle_timeout: Duration,
+    /// After this long with no frame from a connection, the server sends it a WebSocket Ping, so
+    /// a client whose frame loop is frozen — and so is not sending `KeepAlive` — still has its
+    /// socket answer and stays connected. Sent once per silence; the Pong (or anything else)
+    /// starts the silence over.
+    ///
+    /// Not sent at all when it is not shorter than [`idle_timeout`](Self::idle_timeout), which is
+    /// how a server gets the old behaviour: closed at the idle timeout, Pings or not.
+    pub ping_after: Duration,
+    /// A lobby whose host has sent no application message — anything but a Ping or Pong;
+    /// `KeepAlive` counts — for this long is left out of [`ServerMessage::LobbyList`] until it
+    /// sends one again. It stays joinable by code: a frozen host may come back.
+    ///
+    /// Does not touch the lobby's own `listed` flag, and nobody is told: it is a property of the
+    /// listing, worked out each time a list is asked for.
+    pub unlist_after: Duration,
+    /// A connection that has sent no application message for this long is closed, however
+    /// faithfully it answers Pings, exactly as one that hit the [`idle_timeout`](Self::idle_timeout)
+    /// is. The hard cap on how long a fully frozen client can hold its lobby.
+    pub app_silence_timeout: Duration,
     /// Sustained messages per second, over every kind of frame.
     pub messages_per_second: f64,
     /// How many messages may arrive at once before the sustained rate applies.
@@ -54,6 +93,9 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             idle_timeout: Duration::from_secs(60),
+            ping_after: Duration::from_secs(45),
+            unlist_after: Duration::from_secs(60),
+            app_silence_timeout: Duration::from_secs(300),
             messages_per_second: 20.0,
             message_burst: 40.0,
             lobby_ops_per_second: 1.0,
@@ -112,12 +154,21 @@ pub struct ConnectionHandle {
     ///
     /// [`ClientMessage::CancelRequest`]: crate::protocol::ClientMessage::CancelRequest
     pub entered_by: Option<RequestId>,
+    /// When this connection last sent an application message — anything but a WebSocket Ping or
+    /// Pong. What [`Limits::unlist_after`] is measured from.
+    pub app_heard_at: Instant,
 }
 
 impl ConnectionHandle {
     /// Whether this connection declared `capability`, and so can decode what belongs to it.
     pub fn declares(&self, capability: u64) -> bool {
         self.capabilities & capability == capability
+    }
+
+    /// Whether this connection has gone quiet at the application level for `limits`, as of
+    /// `now`: still connected, perhaps still answering Pings, but sending nothing of its own.
+    pub fn app_quiet(&self, limits: &Limits, now: Instant) -> bool {
+        now.saturating_duration_since(self.app_heard_at) >= limits.unlist_after
     }
 }
 

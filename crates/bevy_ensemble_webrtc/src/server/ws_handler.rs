@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use axum::extract::ws::{Message, WebSocket};
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::mpsc;
+use tokio::time::Instant as TokioInstant;
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
@@ -152,15 +153,28 @@ pub async fn handle_socket(socket: WebSocket, state: Arc<ServerState>) {
     let (mut ws_sink, mut ws_stream) = socket.split();
 
     let (tx, mut rx) = mpsc::unbounded_channel::<ServerMessage>();
+    // The reader asks the writer for a WebSocket Ping through this; it owns the sink.
+    let (ping_tx, mut ping_rx) = mpsc::channel::<()>(1);
 
     let write_task = tokio::spawn(async move {
-        while let Some(msg) = rx.recv().await {
-            let Some(bytes) = encode(&msg) else {
-                error!("Failed to serialize server message: {msg:?}");
-                continue;
-            };
-            if ws_sink.send(Message::Binary(bytes.into())).await.is_err() {
-                break;
+        loop {
+            tokio::select! {
+                msg = rx.recv() => {
+                    let Some(msg) = msg else { break };
+                    let Some(bytes) = encode(&msg) else {
+                        error!("Failed to serialize server message: {msg:?}");
+                        continue;
+                    };
+                    if ws_sink.send(Message::Binary(bytes.into())).await.is_err() {
+                        break;
+                    }
+                }
+                // Disabled once the reader is gone; the branch above then ends the loop.
+                Some(()) = ping_rx.recv() => {
+                    if ws_sink.send(Message::Ping(Default::default())).await.is_err() {
+                        break;
+                    }
+                }
             }
         }
         // Every sender is gone, which is how the reader says it is done: tell the client so, rather
@@ -175,27 +189,73 @@ pub async fn handle_socket(socket: WebSocket, state: Arc<ServerState>) {
     // Kept here for the same reason, and read directly by `ListLobbies`.
     let mut game = String::new();
     let mut limiter = RateLimiter::new(&state.limits, Instant::now());
-    let idle_timeout = state.limits.idle_timeout;
+    let limits = &state.limits;
+    // A Ping is only worth sending if its answer can arrive before the idle timeout.
+    let pings = limits.ping_after < limits.idle_timeout;
+    // The last frame of any kind, Pongs included; and the last application message.
+    let mut heard_at = TokioInstant::now();
+    let mut app_heard_at = heard_at;
+    let mut pinged = false;
 
     loop {
         // A connection that says nothing for the idle timeout is gone as far as this server is
-        // concerned, whatever TCP thinks. The client sends `KeepAlive` well inside it, so only a
-        // dead or hung peer ever hits this -- and without it, one would hold its lobby slot for
-        // as long as the kernel took to notice.
-        let msg = match tokio::time::timeout(idle_timeout, ws_stream.next()).await {
+        // concerned, whatever TCP thinks. Without it, a dead peer would hold its lobby slot for
+        // as long as the kernel took to notice. The client sends `KeepAlive` well inside it, but
+        // from its frame loop, which a hidden tab or a minimised window freezes -- so a silent
+        // connection is pinged first, and the socket under a frozen game answers that.
+        //
+        // The Pong only proves the socket is alive, not the game: a connection whose game has
+        // said nothing for `app_silence_timeout` is closed anyway, Pongs or not.
+        let silent_until = if pings && !pinged {
+            heard_at + limits.ping_after
+        } else {
+            heard_at + limits.idle_timeout
+        };
+        let app_silent_until = app_heard_at + limits.app_silence_timeout;
+        let deadline = silent_until.min(app_silent_until);
+        let msg = match tokio::time::timeout_at(deadline, ws_stream.next()).await {
             Ok(Some(Ok(msg))) => msg,
             Ok(_) => break,
+            Err(_elapsed) if TokioInstant::now() >= app_silent_until => {
+                info!(
+                    "Closing connection with no application message for {:?} ({player_uuid:?})",
+                    limits.app_silence_timeout
+                );
+                break;
+            }
+            Err(_elapsed) if pings && !pinged => {
+                pinged = true;
+                // Full only if a Ping is already waiting to go out, which will do as well.
+                let _ = ping_tx.try_send(());
+                continue;
+            }
             Err(_elapsed) => {
                 info!("Closing idle connection ({player_uuid:?})");
                 break;
             }
         };
 
+        heard_at = TokioInstant::now();
+        pinged = false;
+
         let bytes = match msg {
             Message::Binary(b) => Some(b),
             Message::Close(_) => break,
-            _ => None,
+            // Transport-level: proof the socket is alive and nothing more. Not charged to the
+            // rate limiter (the server asked for the Pongs; Pings are answered below this), and
+            // not an application message.
+            Message::Ping(_) | Message::Pong(_) => continue,
+            Message::Text(_) => None,
         };
+
+        // Anything else is the application talking, even a frame that is refused or cannot be
+        // decoded: something on the other end is running.
+        app_heard_at = heard_at;
+        if let Some(uuid) = player_uuid {
+            if let Some(mut conn) = state.connections.get_mut(&uuid) {
+                conn.app_heard_at = app_heard_at;
+            }
+        }
         let client_msg = bytes
             .as_ref()
             .and_then(|bytes| decode::<ClientMessage>(bytes).ok());
@@ -253,6 +313,7 @@ pub async fn handle_socket(socket: WebSocket, state: Arc<ServerState>) {
                         capabilities,
                         game: game.clone(),
                         entered_by: None,
+                        app_heard_at,
                     },
                 );
 
@@ -452,6 +513,7 @@ pub async fn handle_socket(socket: WebSocket, state: Arc<ServerState>) {
     // finish what is queued and send a close frame. A client that has stopped reading could keep
     // that from ever completing, so it gets a deadline.
     drop(tx);
+    drop(ping_tx);
     if tokio::time::timeout(CLOSE_GRACE, write_task).await.is_err() {
         warn!("Writer did not close in time; abandoning it");
     }

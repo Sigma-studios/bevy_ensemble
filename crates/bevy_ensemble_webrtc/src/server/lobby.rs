@@ -445,16 +445,30 @@ fn disconnect(state: &ServerState, members: &[u128], reason: &str) {
     }
 }
 
-/// Every listed lobby of `game`, and no other game's. See [`ClientMessage::DeclareGame`] and
-/// [`ClientMessage::SetLobbyListed`].
+/// Every listed lobby of `game`, and no other game's, leaving out any whose host has gone quiet.
+/// See [`ClientMessage::DeclareGame`], [`ClientMessage::SetLobbyListed`] and
+/// [`Limits::unlist_after`](super::Limits::unlist_after).
 ///
 /// [`ClientMessage::DeclareGame`]: crate::protocol::ClientMessage::DeclareGame
 /// [`ClientMessage::SetLobbyListed`]: crate::protocol::ClientMessage::SetLobbyListed
 pub fn list_lobbies(state: &ServerState, game: &str) -> ServerMessage {
+    let now = tokio::time::Instant::now();
+    // A host whose game has stopped sending — a hidden tab, a minimised window — is still
+    // connected, and its lobby still joinable by code, but nobody browsing should be offered a
+    // lobby that would leave them waiting on it. Read under the lobby, which is the lock order.
+    let host_quiet = |host: u128| {
+        state
+            .connections
+            .get(&host)
+            .is_some_and(|conn| conn.app_quiet(&state.limits, now))
+    };
     let lobbies = state
         .lobbies
         .iter()
-        .filter(|entry| entry.value().listed && entry.value().game == game)
+        .filter(|entry| {
+            let lobby = entry.value();
+            lobby.listed && lobby.game == game && !host_quiet(lobby.host_uuid)
+        })
         .map(|entry| {
             let lobby = entry.value();
             LobbyInfo {

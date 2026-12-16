@@ -4,6 +4,18 @@ One section per phase of the netcode overhaul, in the order they landed. Each na
 what to change in a consumer, and why. Both peers of a session must be built from the same
 commit; the join handshake enforces it from phase E2 onward.
 
+## The server pings a silent connection
+
+Server only; nothing to change in a consumer, and no protocol change. A connection silent for 45 s
+is sent a WebSocket Ping and kept while anything — a Pong included — arrives within the 60 s idle
+timeout, so a client whose frame loop is frozen (a hidden tab, a minimised window) no longer loses
+signalling, and its lobby, after a minute. Two safeguards come with it: a host that has sent no
+application message for 60 s is left out of `LobbyList` (still joinable by code) until it does,
+and a connection with no application message for 5 minutes is closed regardless. New `Limits`
+fields `ping_after`, `unlist_after` and `app_silence_timeout`; see *Silent connections* in
+`deploying.md`. A game that left a lobby on a quiet host from its own watchdog keeps doing so; one
+that relied on the server to end a frozen host's lobby after a minute now waits up to five.
+
 ## Private lobbies
 
 A lobby can be hosted unlisted — out of every server browser, joined only through its code or a
