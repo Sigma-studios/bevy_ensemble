@@ -4,6 +4,20 @@ One section per phase of the netcode overhaul, in the order they landed. Each na
 what to change in a consumer, and why. Both peers of a session must be built from the same
 commit; the join handshake enforces it from phase E2 onward.
 
+## Steam lists every public lobby of the game, friends' first
+
+**Breaking** for a game on the Steam backend. A `Public` lobby is now Steam's `Public` (it was
+`FriendsOnly`), and discovery is a worldwide Steam lobby search instead of friends' lobbies only:
+`PublicLobbies` holds every public lobby of the game, friends' first, then nearest first.
+
+- `BevyEnsembleSteamPlugin` has a new field, `game` (as `BevyEnsembleWebrtcPlugin::game`):
+  written into every hosted lobby's data (`GAME_LOBBY_KEY`) and required of every listed one.
+  Set it — on the shared test app 480 an empty `game` lists every Spacewar lobby in the world.
+- The host also publishes its Steam name (`HOST_NAME_LOBBY_KEY`), which the listing shows.
+- `SteamFriendLobbies` / `SteamFriendLobbySummary` are now `SteamLobbies` / `SteamLobbySummary`
+  (with `member_limit` and `friend`). `RefreshLobbies` searches again.
+- `Private` is unchanged: Steam's `Private`, in no search, joined by invite.
+
 ## The lobby size is the core's
 
 **Breaking** for a game that set `BevyEnsembleWebrtcPlugin::max_players`: the field is gone. The
@@ -18,8 +32,7 @@ app.add_plugins(EnsemblePlugin)
 
 Steam no longer creates every lobby for 8 (`MAX_LOBBY_PLAYERS` is gone): it uses the same
 `MaxLobbyPlayers`, capped at Steam's 250 (`STEAM_MAX_LOBBY_MEMBERS`, `steam_lobby_size`), and a
-friend's lobby is listed with the size its host made it (`SteamFriendLobbySummary::member_limit`,
-new) instead of this peer's own. The signalling server still caps a WebRTC lobby at 64. Why: a
+listed lobby shows the size its host made it instead of this peer's own. The signalling server still caps a WebRTC lobby at 64. Why: a
 game that builds either backend says how big its lobbies are in one place, and Steam lobbies
 stopped turning players away at 8.
 
@@ -53,7 +66,8 @@ changes nothing hosts listed lobbies exactly as before. See *Public and Private 
   a client that declared it. Against a server older than this, a private lobby is hosted listed,
   with a warning, and its `LobbyVisibility` is put back to `Public`. **Deploy the server** (see
   `deploying.md`) for private lobbies to be private; every older client keeps working against it.
-- **Steam:** `Public` is `FriendsOnly`, as every Steam lobby was; `Private` is Steam's `Private`.
+- **Steam:** `Public` was `FriendsOnly`, as every Steam lobby was (Steam's `Public` since "Steam
+  lists every public lobby of the game"); `Private` is Steam's `Private`.
 - **Loopback:** nothing to do; the core keeps the component.
 
 ## webrtc-rs 0.21 on native

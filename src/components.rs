@@ -224,9 +224,9 @@ impl LobbyVisibility {
 
 /// Resource containing the list of publicly available lobbies.
 ///
-/// Populated by backends that support lobby discovery. For Steam, friend lobbies
-/// are tracked separately via `SteamFriendLobbies`. For WebRTC, this is populated
-/// from the signaling server's lobby list.
+/// Populated by backends that support lobby discovery: for WebRTC from the signalling server's
+/// lobby list, for Steam from a worldwide Steam lobby search of the game's public lobbies, friends'
+/// first (`bevy_ensemble_steam::SteamLobbies`).
 #[derive(Resource, Clone, Debug, Default)]
 pub struct PublicLobbies(pub Vec<PublicLobbyInfo>);
 

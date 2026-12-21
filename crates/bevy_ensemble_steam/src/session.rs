@@ -14,11 +14,11 @@ use bevy_ensemble::{
 use bevy_steamworks::Client;
 
 use crate::{
-    JoinSteamLobby, LobbyClientSteamId, LobbyHostSteamId, LobbySteamId, SteamFriendLobbies,
+    JoinSteamLobby, LobbyClientSteamId, LobbyHostSteamId, LobbySteamId, SteamLobbies,
     close_session, host_of, steam_lobby_size,
 };
 
-/// Discovery restarts by dropping the cached list: `populate_friend_lobbies` refills it the
+/// Discovery restarts by dropping the cached list: `search_lobbies` searches again the
 /// moment neither it nor its pending half is present.
 pub(crate) fn refresh_lobbies(
     mut commands: Commands,
@@ -30,28 +30,28 @@ pub(crate) fn refresh_lobbies(
     }
 
     public_lobbies.0.clear();
-    commands.remove_resource::<SteamFriendLobbies>();
+    commands.remove_resource::<SteamLobbies>();
 }
 
-/// Publish the friend-lobby list in the shape every backend publishes it in.
+/// Publish the lobby search in the shape every backend publishes it in, friends' lobbies first.
 ///
-/// [`SteamFriendLobbies`] stays as it was — a game already written against it keeps working — but
-/// a game that only wants "what can I join" should read [`PublicLobbies`] and not know which
-/// backend answered. The `code` field is empty because Steam has no join codes; the id is the
-/// lobby's raw bits, which is what [`JoinLobby`] expects back.
+/// A game that only wants "what can I join" reads [`PublicLobbies`] and does not know which
+/// backend answered; [`SteamLobbies`] has the Steam-only details (whose lobbies are friends').
+/// The `code` field is empty because Steam has no join codes; the id is the lobby's raw bits,
+/// which is what [`JoinLobby`] expects back.
 pub(crate) fn publish_public_lobbies(
-    friend_lobbies: Option<Res<SteamFriendLobbies>>,
+    steam_lobbies: Option<Res<SteamLobbies>>,
     max_lobby_players: Res<MaxLobbyPlayers>,
     mut public_lobbies: ResMut<PublicLobbies>,
 ) {
-    let Some(friend_lobbies) = friend_lobbies else {
+    let Some(steam_lobbies) = steam_lobbies else {
         return;
     };
-    if !friend_lobbies.is_changed() {
+    if !steam_lobbies.is_changed() {
         return;
     }
 
-    public_lobbies.0 = friend_lobbies
+    public_lobbies.0 = steam_lobbies
         .0
         .iter()
         .map(|lobby| PublicLobbyInfo {

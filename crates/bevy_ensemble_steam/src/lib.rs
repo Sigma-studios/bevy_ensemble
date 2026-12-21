@@ -18,11 +18,11 @@ use bevy_ensemble::{
 pub use bevy_steamworks;
 pub use bevy_steamworks::LobbyId;
 use bevy_steamworks::{
-    CallbackResult, ChatMemberStateChange, ChatRoomEnterResponse, Client, FriendFlags,
-    LobbyDataUpdate, LobbyType, SteamId, SteamworksEvent, SteamworksPlugin,
+    CallbackResult, ChatMemberStateChange, ChatRoomEnterResponse, Client, DistanceFilter,
+    FriendFlags, LobbyKey, LobbyListFilter, LobbyType, SteamId, SteamworksEvent, SteamworksPlugin,
+    StringFilter, StringFilterKind,
     networking_types::{NetworkingIdentity, SendFlags},
 };
-use std::collections::{HashMap, HashSet};
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -47,7 +47,16 @@ pub fn steam_lobby_size(max: MaxLobbyPlayers) -> u32 {
 }
 pub struct BevyEnsembleSteamPlugin {
     pub app_id: u32,
+    /// Which game this is, so the lobby list holds this game's lobbies and no other's: written
+    /// into every hosted lobby's data and required of every listed one. The same string as
+    /// `BevyEnsembleWebrtcPlugin::game`; it matters most on a shared app id such as the test app
+    /// 480, which every game in development uses. Empty lists every lobby of the app.
+    pub game: String,
 }
+
+/// [`BevyEnsembleSteamPlugin::game`], kept for lobby creation and the lobby search.
+#[derive(Resource, Clone, Debug, Default)]
+struct SteamGame(String);
 
 #[derive(Component)]
 pub struct LobbySteamId(pub LobbyId);
@@ -167,34 +176,42 @@ fn accept_packet(
 /// Refusals are worth a `warn!` the first few times and noise after that.
 const REFUSALS_LOGGED_LOUDLY: u64 = 3;
 
+/// One public lobby of this game, as Steam's lobby search found it.
 #[derive(Clone, Debug)]
-pub struct SteamFriendLobbySummary {
+pub struct SteamLobbySummary {
     pub lobby_id: LobbyId,
+    /// The name its host published ([`HOST_NAME_LOBBY_KEY`]), else the owner's Steam name.
     pub host_name: String,
     pub member_count: usize,
-    /// The size its host created it with, as Steam reports it (`None` until its data arrives, or
-    /// if Steam does not say).
+    /// The size its host created it with, as Steam reports it.
     pub member_limit: Option<usize>,
+    /// Its owner is one of this player's Steam friends.
+    pub friend: bool,
 }
 
+/// The public lobbies of this game, **friends' first**, then in Steam's order (nearest first).
+///
+/// Filled by a worldwide `RequestLobbyList` filtered on [`GAME_LOBBY_KEY`]; dropped by
+/// [`RefreshLobbies`](bevy_ensemble::RefreshLobbies), which starts a new search. Private lobbies
+/// are never in it: Steam's search only returns lobbies of type `Public`.
 #[derive(Resource, Clone, Debug, Default)]
-pub struct SteamFriendLobbies(pub Vec<SteamFriendLobbySummary>);
+pub struct SteamLobbies(pub Vec<SteamLobbySummary>);
 
-#[derive(Resource, Debug)]
-struct PendingSteamFriendLobbies {
-    lobbies: HashMap<u64, SteamFriendLobbySummary>,
-}
+/// A lobby search in flight: Steam's call result lands here, off the ECS.
+#[derive(Resource, Clone, Default)]
+struct PendingLobbySearch(Arc<std::sync::Mutex<Option<Vec<LobbyId>>>>);
 
-fn request_lobby_data(lobby_id: LobbyId) -> bool {
-    unsafe {
-        // The safe `steamworks` wrapper doesn't expose RequestLobbyData yet (it's
-        // on steamworks-rs `master`, unreleased), so drop to raw FFI. Once a
-        // `steamworks` release adds `Matchmaking::request_lobby_data`, replace
-        // this with the safe call and remove the `steamworks-sys` dep + the
-        // workspace `[patch.crates-io]` for it.
-        let mm = steamworks_sys::SteamAPI_SteamMatchmaking_v009();
-        steamworks_sys::SteamAPI_ISteamMatchmaking_RequestLobbyData(mm, lobby_id.raw())
-    }
+/// The lobby data key naming the game a lobby belongs to ([`BevyEnsembleSteamPlugin::game`]).
+pub const GAME_LOBBY_KEY: &str = "bevy_ensemble_game";
+/// The lobby data key holding the host's name for listings.
+pub const HOST_NAME_LOBBY_KEY: &str = "bevy_ensemble_host_name";
+/// At most this many lobbies are asked of a search.
+const LOBBY_SEARCH_RESULTS: u64 = 50;
+
+/// Order a search's lobbies for a listing: friends' first, each group in the order Steam gave.
+fn friends_first(mut lobbies: Vec<SteamLobbySummary>) -> Vec<SteamLobbySummary> {
+    lobbies.sort_by_key(|lobby| !lobby.friend);
+    lobbies
 }
 
 /// Close this peer's messaging session with `user`.
@@ -229,6 +246,7 @@ impl Default for BevyEnsembleSteamPlugin {
     fn default() -> Self {
         Self {
             app_id: DEFAULT_STEAM_APP_ID,
+            game: String::new(),
         }
     }
 }
@@ -249,12 +267,15 @@ impl Plugin for BevyEnsembleSteamPlugin {
             MessageAuthority::HostOnly,
         )
         .init_resource::<CurrentSteamLobby>()
+        .insert_resource(SteamGame(self.game.clone()))
         .add_systems(Startup, (announce_local_identity, setup_join_policy))
         .add_observer(forget_lobby)
         .add_systems(
             Update,
             (
-                populate_friend_lobbies,
+                search_lobbies,
+                collect_lobby_search,
+                publish_lobby_data,
                 create_lobby,
                 publish_lobby_visibility,
                 join_requested_lobbies,
@@ -448,13 +469,12 @@ fn setup_join_policy(steam_client: Res<Client>, current_lobby: Res<CurrentSteamL
 
 /// The Steam lobby type a [`LobbyVisibility`] is hosted as.
 ///
-/// `Public` is `FriendsOnly`, which is what every lobby was before visibility existed: it is what
-/// this backend's discovery — friends' lobbies — finds, and Steam's own `Public` would put the
-/// lobby in the global matchmaking search, which nothing here reads. `Private` is Steam's
-/// `Private`: friends do not see it, and it is joined through an invite.
+/// `Public` is Steam's `Public`: in Steam's lobby search, which is this backend's discovery
+/// ([`SteamLobbies`], friends' lobbies first), and joinable from a friend's profile. `Private` is
+/// Steam's `Private`: in no search, friends do not see it, and it is joined through an invite.
 fn steam_lobby_type(visibility: LobbyVisibility) -> LobbyType {
     match visibility {
-        LobbyVisibility::Public => LobbyType::FriendsOnly,
+        LobbyVisibility::Public => LobbyType::Public,
         LobbyVisibility::Private => LobbyType::Private,
     }
 }
@@ -494,10 +514,10 @@ fn publish_lobby_visibility(
     }
 }
 
-/// Raw FFI, like [`request_lobby_data`]: the safe wrapper has no `SetLobbyType`.
+/// Raw FFI, like [`close_session`]: the safe wrapper has no `SetLobbyType`.
 fn set_lobby_type(lobby_id: LobbyId, visibility: LobbyVisibility) -> bool {
     let lobby_type = match visibility {
-        LobbyVisibility::Public => steamworks_sys::ELobbyType::k_ELobbyTypeFriendsOnly,
+        LobbyVisibility::Public => steamworks_sys::ELobbyType::k_ELobbyTypePublic,
         LobbyVisibility::Private => steamworks_sys::ELobbyType::k_ELobbyTypePrivate,
     };
     unsafe {
@@ -506,75 +526,98 @@ fn set_lobby_type(lobby_id: LobbyId, visibility: LobbyVisibility) -> bool {
     }
 }
 
-fn populate_friend_lobbies(
+/// Start a lobby search when there is no list and none is on its way: at startup, and after
+/// every [`RefreshLobbies`](bevy_ensemble::RefreshLobbies).
+fn search_lobbies(
     mut commands: Commands,
     steam_client: Res<Client>,
-    existing_list: Option<Res<SteamFriendLobbies>>,
-    pending_list: Option<Res<PendingSteamFriendLobbies>>,
+    game: Res<SteamGame>,
+    existing_list: Option<Res<SteamLobbies>>,
+    pending: Option<Res<PendingLobbySearch>>,
 ) {
-    if existing_list.is_some() || pending_list.is_some() {
+    if existing_list.is_some() || pending.is_some() {
         return;
     }
-
-    let current_app_id = steam_client.utils().app_id();
-    let mut seen_lobbies = HashSet::new();
-    let mut lobbies = HashMap::new();
-
-    for friend in steam_client.friends().get_friends(FriendFlags::IMMEDIATE) {
-        let Some(friend_game) = friend.game_played() else {
-            continue;
-        };
-        if friend_game.game.app_id() != current_app_id {
-            continue;
-        }
-
-        let lobby_id = friend_game.lobby;
-        if lobby_id.raw() == 0 || !seen_lobbies.insert(lobby_id.raw()) {
-            continue;
-        }
-
-        request_lobby_data(lobby_id);
-
-        lobbies.insert(
-            lobby_id.raw(),
-            SteamFriendLobbySummary {
-                lobby_id,
-                host_name: friend.name(),
-                member_count: 0,
-                member_limit: None,
-            },
-        );
-    }
-
-    if lobbies.is_empty() {
-        commands.insert_resource(SteamFriendLobbies::default());
-    } else {
-        commands.insert_resource(PendingSteamFriendLobbies { lobbies });
-    }
+    let matchmaking = steam_client.matchmaking();
+    let filter = LobbyListFilter {
+        string: (!game.0.is_empty()).then(|| {
+            vec![StringFilter(
+                LobbyKey::new(GAME_LOBBY_KEY),
+                &game.0,
+                StringFilterKind::Equal,
+            )]
+        }),
+        distance: Some(DistanceFilter::Worldwide),
+        count: Some(LOBBY_SEARCH_RESULTS),
+        ..Default::default()
+    };
+    let search = PendingLobbySearch::default();
+    let answer = search.0.clone();
+    matchmaking
+        .set_lobby_list_filter(filter)
+        .request_lobby_list(move |result| {
+            let lobbies = result.unwrap_or_else(|error| {
+                warn!("Steam lobby search failed: {error}");
+                Vec::new()
+            });
+            *answer.lock().unwrap() = Some(lobbies);
+        });
+    commands.insert_resource(search);
 }
 
-fn hydrate_friend_lobbies(
-    commands: &mut Commands,
-    steam_client: &Client,
-    pending: &mut PendingSteamFriendLobbies,
-    data: &LobbyDataUpdate,
+/// Turn a finished search into [`SteamLobbies`]. Steam has the data of every lobby a search
+/// returns by the time it answers, so the summaries are read at once.
+fn collect_lobby_search(
+    mut commands: Commands,
+    steam_client: Res<Client>,
+    pending: Option<Res<PendingLobbySearch>>,
 ) {
-    if !data.success {
-        pending.lobbies.remove(&data.lobby.raw());
-    } else if let Some(summary) = pending.lobbies.get_mut(&data.lobby.raw()) {
-        summary.member_count = steam_client.matchmaking().lobby_member_count(data.lobby);
-        summary.member_limit = steam_client.matchmaking().lobby_member_limit(data.lobby);
-    }
+    let Some(pending) = pending else { return };
+    let Some(found) = pending.0.lock().unwrap().take() else {
+        return;
+    };
+    let matchmaking = steam_client.matchmaking();
+    let friends = steam_client.friends();
+    let lobbies = found
+        .into_iter()
+        .map(|lobby_id| {
+            let owner = friends.get_friend(matchmaking.lobby_owner(lobby_id));
+            SteamLobbySummary {
+                lobby_id,
+                host_name: matchmaking
+                    .lobby_data(lobby_id, HOST_NAME_LOBBY_KEY)
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or_else(|| owner.name()),
+                member_count: matchmaking.lobby_member_count(lobby_id),
+                member_limit: matchmaking.lobby_member_limit(lobby_id),
+                friend: owner.has_friend(FriendFlags::IMMEDIATE),
+            }
+        })
+        .collect();
+    commands.remove_resource::<PendingLobbySearch>();
+    commands.insert_resource(SteamLobbies(friends_first(lobbies)));
+}
 
-    let all_hydrated = pending
-        .lobbies
-        .values()
-        .all(|summary| summary.member_count > 0);
+/// A Steam lobby this peer has just started hosting.
+type NewlyHosted<'w, 's> = Query<
+    'w,
+    's,
+    &'static LobbySteamId,
+    (
+        With<Host>,
+        With<Lobby>,
+        Or<(Added<LobbySteamId>, Added<Host>)>,
+    ),
+>;
 
-    if all_hydrated {
-        let lobbies: Vec<_> = pending.lobbies.drain().map(|(_, v)| v).collect();
-        commands.remove_resource::<PendingSteamFriendLobbies>();
-        commands.insert_resource(SteamFriendLobbies(lobbies));
+/// What a lobby this peer hosts says about itself, written when it starts hosting it — created,
+/// or handed over by Steam when the host before left: which game it is (for the search) and
+/// whose it is (for the listing).
+fn publish_lobby_data(steam_client: Res<Client>, game: Res<SteamGame>, hosted: NewlyHosted) {
+    for lobby in hosted.iter() {
+        let matchmaking = steam_client.matchmaking();
+        matchmaking.set_lobby_data(lobby.0, GAME_LOBBY_KEY, &game.0);
+        matchmaking.set_lobby_data(lobby.0, HOST_NAME_LOBBY_KEY, &steam_client.friends().name());
     }
 }
 
@@ -634,7 +677,6 @@ fn react_to_events(
         ),
         Or<(With<LobbyClient>, With<PendingSteamLobbyClient>)>,
     >,
-    mut pending_friend_lobbies: Option<ResMut<PendingSteamFriendLobbies>>,
     migratable: Query<(), With<HostMigratable>>,
 ) {
     let local_steam_id = steam_client.user().steam_id();
@@ -721,9 +763,6 @@ fn react_to_events(
                         "Lobby member count: {:?}",
                         steam_client.matchmaking().lobby_member_count(data.lobby)
                     );
-                    if let Some(pending) = pending_friend_lobbies.as_deref_mut() {
-                        hydrate_friend_lobbies(&mut commands, &steam_client, pending, data);
-                    }
                 }
                 CallbackResult::LobbyChatUpdate(update) => {
                     debug!("Lobby chat updated: {:?}", update);
@@ -1410,6 +1449,37 @@ fn forget_lobby(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn summary(raw: u64, friend: bool) -> SteamLobbySummary {
+        SteamLobbySummary {
+            lobby_id: LobbyId::from_raw(raw),
+            host_name: String::new(),
+            member_count: 1,
+            member_limit: Some(16),
+            friend,
+        }
+    }
+
+    #[test]
+    fn friends_lobbies_come_first_each_group_in_steams_order() {
+        let listed = friends_first(vec![
+            summary(1, false),
+            summary(2, true),
+            summary(3, false),
+            summary(4, true),
+        ]);
+        let order: Vec<u64> = listed.iter().map(|l| l.lobby_id.raw()).collect();
+        assert_eq!(order, [2, 4, 1, 3]);
+    }
+
+    #[test]
+    fn a_public_lobby_is_public_on_steam_and_a_private_one_invite_only() {
+        assert_eq!(steam_lobby_type(LobbyVisibility::Public), LobbyType::Public);
+        assert_eq!(
+            steam_lobby_type(LobbyVisibility::Private),
+            LobbyType::Private
+        );
+    }
 
     #[test]
     fn a_steam_lobby_is_the_games_size_up_to_steams_limit() {

@@ -78,7 +78,7 @@ nothing. The backend carries it to the platform:
 | Backend | `Public` | `Private` | On a client |
 |---|---|---|---|
 | WebRTC | listed by the signalling server | left out of `LobbyList`; joined by code | from the server's `LobbyListed` |
-| Steam | `FriendsOnly`, as every Steam lobby was | Steam's `Private`: hidden from friends, joined by invite | not present |
+| Steam | Steam's `Public`: in the lobby search (friends' first) | Steam's `Private`: in no search, hidden from friends, joined by invite | not present |
 | Loopback | — | — | not present |
 
 Private is not secret: the code is four letters, and anybody holding it can join. It only means
