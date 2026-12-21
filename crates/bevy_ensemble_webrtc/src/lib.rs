@@ -60,7 +60,6 @@ pub struct BevyEnsembleWebrtcPlugin {
     /// resource re-sends it. A menu that lets a player type their name wants the resource, not
     /// this field.
     pub display_name: String,
-    pub max_players: u32,
     /// The ICE servers peer connections gather candidates from.
     ///
     /// Defaults to the public STUN servers this crate has always hardcoded. Two peers on the same
@@ -104,7 +103,6 @@ impl Default for BevyEnsembleWebrtcPlugin {
         Self {
             server_url: "ws://localhost:9090/ws".into(),
             display_name: "Player".into(),
-            max_players: 8,
             ice_servers: IceServers::default(),
             join_timeout: Some(std::time::Duration::from_secs(15)),
             game: String::new(),
@@ -554,7 +552,6 @@ pub(crate) struct WebrtcRuntime {
     #[cfg(not(target_arch = "wasm32"))]
     runtime: tokio::runtime::Runtime,
     server_url: String,
-    pub(crate) max_players: u32,
     ice_servers: IceServers,
     pub(crate) join_timeout: Option<std::time::Duration>,
     game: String,
@@ -651,7 +648,6 @@ impl Plugin for BevyEnsembleWebrtcPlugin {
                 .build()
                 .expect("Failed to create Tokio runtime"),
             server_url: self.server_url.clone(),
-            max_players: self.max_players,
             ice_servers: self.ice_servers.clone(),
             join_timeout: self.join_timeout,
             game: self.game.clone(),

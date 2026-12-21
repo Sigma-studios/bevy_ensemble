@@ -150,6 +150,24 @@ impl LobbyParticipants {
     }
 }
 
+/// How many players a lobby this peer hosts is made for — the one setting every backend reads.
+///
+/// [`EnsemblePlugin`](crate::EnsemblePlugin) starts it at 8; a game sets its own with
+/// `app.insert_resource(MaxLobbyPlayers(n))`, before or after the plugin. Read when a lobby is
+/// created, so a change applies to the next lobby hosted, not to one already running.
+///
+/// The platform enforces it and may cap it: the WebRTC signalling server at 64
+/// (`server::MAX_PLAYERS`), Steam at 250 (`bevy_ensemble_steam::STEAM_MAX_LOBBY_MEMBERS`). `0` asks
+/// for as many as the platform allows.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MaxLobbyPlayers(pub u32);
+
+impl Default for MaxLobbyPlayers {
+    fn default() -> Self {
+        Self(8)
+    }
+}
+
 /// Summary information about a publicly listed lobby.
 ///
 /// Used by backends that support lobby discovery (e.g. WebRTC signaling server).

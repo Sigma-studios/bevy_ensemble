@@ -61,7 +61,9 @@ The core systems will automatically:
 ### Host Creation Flow
 
 1. Observe entities with `Added<RequestLobby>` and `Host`.
-2. Initiate platform lobby creation asynchronously.
+2. Initiate platform lobby creation asynchronously, for as many players as the core's
+   `MaxLobbyPlayers` resource says (read it now, not at plugin build: a game may set it later).
+   Clamp it to what the platform allows; `0` means as many as that.
 3. On success:
    - Remove `PendingLobby` and `RequestLobby` components.
    - Add `Lobby` component.

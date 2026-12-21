@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use bevy::prelude::*;
 use bevy_ensemble::{
     EnsemblePlugin, Host, LeaveLobby, Lobby, LobbyJoinFailed, LocalMultiplayerPlayerId,
-    PendingLobby, StartHosting,
+    MaxLobbyPlayers, PendingLobby, StartHosting,
 };
 use bevy_ensemble_webrtc::protocol::SignallingError;
 use bevy_ensemble_webrtc::server::test_support::SignallingServer;
@@ -44,10 +44,10 @@ fn app(server_url: String, name: &str, max_players: u32) -> App {
     let mut app = App::new();
     app.add_plugins(MinimalPlugins)
         .add_plugins(EnsemblePlugin)
+        .insert_resource(MaxLobbyPlayers(max_players))
         .add_plugins(BevyEnsembleWebrtcPlugin {
             server_url,
             display_name: name.into(),
-            max_players,
             ice_servers: IceServers::none(),
             ..default()
         })

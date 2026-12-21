@@ -3,8 +3,8 @@ use bevy_ensemble::{
     AwaitingHost, EnsembleAppExt, EnsembleTransportAppExt, Host, HostLost, HostMigratable,
     HostUuid, Instant, Lobby, LobbyClient, LobbyClientPlayerUuid, LobbyJoinFailed, LobbyLeft,
     LobbyLeftReason, LobbyParticipantOf, LobbyVisibility, LocalMultiplayerPlayerId,
-    MessageAuthority, NewHostNamed, ParticipantDeparted, PendingLobby, RequestLobby,
-    SerializedLobbyPacket, decode_ensemble_packet, encode_ensemble_message,
+    MaxLobbyPlayers, MessageAuthority, NewHostNamed, ParticipantDeparted, PendingLobby,
+    RequestLobby, SerializedLobbyPacket, decode_ensemble_packet, encode_ensemble_message,
 };
 
 /// The `bevy-steamworks` this crate is built against.
@@ -33,7 +33,18 @@ mod session;
 pub const DEFAULT_STEAM_APP_ID: u32 = 480;
 /// TODO: this is EResult::k_EResultOK, swap it out for the proper type once exposed by steamworks-rs
 const STEAM_RESULT_OK: u32 = 1;
-pub const MAX_LOBBY_PLAYERS: u32 = 8;
+/// The most members Steam lets a lobby have: `ISteamMatchmaking::CreateLobby`'s `cMaxMembers`
+/// "can not be above 250". A larger [`MaxLobbyPlayers`] is created at this size.
+pub const STEAM_MAX_LOBBY_MEMBERS: u32 = 250;
+
+/// The size a Steam lobby is created with for the game's [`MaxLobbyPlayers`]: `0` (as many as the
+/// platform allows) and anything above Steam's limit are [`STEAM_MAX_LOBBY_MEMBERS`].
+pub fn steam_lobby_size(max: MaxLobbyPlayers) -> u32 {
+    match max.0 {
+        0 => STEAM_MAX_LOBBY_MEMBERS,
+        n => n.min(STEAM_MAX_LOBBY_MEMBERS),
+    }
+}
 pub struct BevyEnsembleSteamPlugin {
     pub app_id: u32,
 }
@@ -161,6 +172,9 @@ pub struct SteamFriendLobbySummary {
     pub lobby_id: LobbyId,
     pub host_name: String,
     pub member_count: usize,
+    /// The size its host created it with, as Steam reports it (`None` until its data arrives, or
+    /// if Steam does not say).
+    pub member_limit: Option<usize>,
 }
 
 #[derive(Resource, Clone, Debug, Default)]
@@ -447,12 +461,13 @@ fn steam_lobby_type(visibility: LobbyVisibility) -> LobbyType {
 
 fn create_lobby(
     steam_client: Res<Client>,
+    max_lobby_players: Res<MaxLobbyPlayers>,
     lobbies: Query<Option<&LobbyVisibility>, (Added<RequestLobby>, With<Host>)>,
 ) {
     for visibility in lobbies.iter() {
         steam_client.matchmaking().create_lobby(
             steam_lobby_type(visibility.copied().unwrap_or_default()),
-            MAX_LOBBY_PLAYERS,
+            steam_lobby_size(*max_lobby_players),
             |_| {},
         );
     }
@@ -526,6 +541,7 @@ fn populate_friend_lobbies(
                 lobby_id,
                 host_name: friend.name(),
                 member_count: 0,
+                member_limit: None,
             },
         );
     }
@@ -547,6 +563,7 @@ fn hydrate_friend_lobbies(
         pending.lobbies.remove(&data.lobby.raw());
     } else if let Some(summary) = pending.lobbies.get_mut(&data.lobby.raw()) {
         summary.member_count = steam_client.matchmaking().lobby_member_count(data.lobby);
+        summary.member_limit = steam_client.matchmaking().lobby_member_limit(data.lobby);
     }
 
     let all_hydrated = pending
@@ -1393,6 +1410,20 @@ fn forget_lobby(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_steam_lobby_is_the_games_size_up_to_steams_limit() {
+        assert_eq!(steam_lobby_size(MaxLobbyPlayers(16)), 16);
+        assert_eq!(steam_lobby_size(MaxLobbyPlayers::default()), 8);
+        assert_eq!(
+            steam_lobby_size(MaxLobbyPlayers(10_000)),
+            STEAM_MAX_LOBBY_MEMBERS
+        );
+        assert_eq!(
+            steam_lobby_size(MaxLobbyPlayers(0)),
+            STEAM_MAX_LOBBY_MEMBERS
+        );
+    }
 
     fn id(raw: u64) -> SteamId {
         SteamId::from_raw(raw)

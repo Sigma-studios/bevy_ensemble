@@ -6,9 +6,10 @@ use bevy_ensemble::{
     AwaitingHost, AwaitingSeat, HeldSeat, Host, HostLossCause, HostLost, HostMigratable, HostUuid,
     LivenessGrace, Lobby, LobbyClient, LobbyClientPlayerUuid, LobbyJoinFailed, LobbyLeft,
     LobbyLeftReason, LobbyParticipant, LobbyParticipantOf, LobbyVisibility,
-    LocalMultiplayerPlayerId, NewHostNamed, ParticipantDeparted, PeerRoute, PendingLobby,
-    PublicLobbies, PublicLobbyInfo, Reconnectable, RemoveLobbyParticipant, RequestLobby,
-    SeatLinkLost, SerializedLobbyPacket, decode_ensemble_packet, encode_ensemble_message,
+    LocalMultiplayerPlayerId, MaxLobbyPlayers, NewHostNamed, ParticipantDeparted, PeerRoute,
+    PendingLobby, PublicLobbies, PublicLobbyInfo, Reconnectable, RemoveLobbyParticipant,
+    RequestLobby, SeatLinkLost, SerializedLobbyPacket, decode_ensemble_packet,
+    encode_ensemble_message,
 };
 use bevy_ensemble_sockets::{PeerSignal, PeerState};
 
@@ -642,14 +643,14 @@ fn end_client_lobbies(world: &mut World, lobbies: &[Entity], reason: LobbyLeftRe
 pub(crate) fn create_lobby(
     mut commands: Commands,
     mut lobby_conn: ResMut<LobbyConnection>,
-    webrtc_runtime: Res<crate::WebrtcRuntime>,
+    max_lobby_players: Res<MaxLobbyPlayers>,
     lobbies: Query<
         (Entity, Option<&LobbyVisibility>),
         (With<RequestLobby>, With<Host>, Without<LobbyRequest>),
     >,
 ) {
     for (entity, visibility) in lobbies.iter() {
-        let max_players = webrtc_runtime.max_players;
+        let max_players = max_lobby_players.0;
         let listed = visibility.copied().unwrap_or_default().is_listed();
         let request = if listed {
             lobby_conn.send_request(|request| ClientMessage::CreateLobbyRequest {
@@ -2080,6 +2081,7 @@ mod visibility_tests {
         let (_event_tx, event_rx) = mpsc::unbounded_channel();
         let (_signal_tx, signal_rx) = mpsc::unbounded_channel();
         let mut app = App::new();
+        app.init_resource::<bevy_ensemble::MaxLobbyPlayers>();
         app.insert_resource(LobbyConnection {
             command_tx,
             event_rx: std::sync::Mutex::new(event_rx),
@@ -2097,7 +2099,6 @@ mod visibility_tests {
                 .build()
                 .unwrap(),
             server_url: String::new(),
-            max_players: 8,
             ice_servers: crate::IceServers::none(),
             join_timeout: None,
             game: String::new(),

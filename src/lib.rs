@@ -205,6 +205,7 @@ impl Plugin for EnsemblePlugin {
             .init_resource::<ping::OutstandingPings>()
             .init_resource::<ping::HeardFrom>()
             .init_resource::<outbound::OutboundBatches>()
+            .init_resource::<MaxLobbyPlayers>()
             .add_message::<StartHosting>()
             .add_message::<systems::LobbyStateUpdate>()
             // Roster changes are the host's to make: a client accepts them only from its host.

@@ -4,6 +4,25 @@ One section per phase of the netcode overhaul, in the order they landed. Each na
 what to change in a consumer, and why. Both peers of a session must be built from the same
 commit; the join handshake enforces it from phase E2 onward.
 
+## The lobby size is the core's
+
+**Breaking** for a game that set `BevyEnsembleWebrtcPlugin::max_players`: the field is gone. The
+lobby size is now one core resource, `MaxLobbyPlayers` (default 8, as before), that every backend
+reads when it creates a lobby. Set it once, before or after `EnsemblePlugin`:
+
+```rust,ignore
+app.add_plugins(EnsemblePlugin)
+    .insert_resource(MaxLobbyPlayers(16))
+    .add_plugins(BevyEnsembleWebrtcPlugin { server_url, game, ..default() });
+```
+
+Steam no longer creates every lobby for 8 (`MAX_LOBBY_PLAYERS` is gone): it uses the same
+`MaxLobbyPlayers`, capped at Steam's 250 (`STEAM_MAX_LOBBY_MEMBERS`, `steam_lobby_size`), and a
+friend's lobby is listed with the size its host made it (`SteamFriendLobbySummary::member_limit`,
+new) instead of this peer's own. The signalling server still caps a WebRTC lobby at 64. Why: a
+game that builds either backend says how big its lobbies are in one place, and Steam lobbies
+stopped turning players away at 8.
+
 ## The server pings a silent connection
 
 Server only; nothing to change in a consumer, and no protocol change. A connection silent for 45 s

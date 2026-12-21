@@ -9,13 +9,13 @@
 use bevy::prelude::*;
 use bevy_ensemble::{
     CloseLobby, Host, JoinLobby, LeaveLobby, Lobby, LobbyClient, LobbyLeft, LobbyLeftReason,
-    PendingLobby, PublicLobbies, PublicLobbyInfo, RefreshLobbies,
+    MaxLobbyPlayers, PendingLobby, PublicLobbies, PublicLobbyInfo, RefreshLobbies,
 };
 use bevy_steamworks::Client;
 
 use crate::{
-    JoinSteamLobby, LobbyClientSteamId, LobbyHostSteamId, LobbySteamId, MAX_LOBBY_PLAYERS,
-    SteamFriendLobbies, close_session, host_of,
+    JoinSteamLobby, LobbyClientSteamId, LobbyHostSteamId, LobbySteamId, SteamFriendLobbies,
+    close_session, host_of, steam_lobby_size,
 };
 
 /// Discovery restarts by dropping the cached list: `populate_friend_lobbies` refills it the
@@ -41,6 +41,7 @@ pub(crate) fn refresh_lobbies(
 /// lobby's raw bits, which is what [`JoinLobby`] expects back.
 pub(crate) fn publish_public_lobbies(
     friend_lobbies: Option<Res<SteamFriendLobbies>>,
+    max_lobby_players: Res<MaxLobbyPlayers>,
     mut public_lobbies: ResMut<PublicLobbies>,
 ) {
     let Some(friend_lobbies) = friend_lobbies else {
@@ -58,7 +59,10 @@ pub(crate) fn publish_public_lobbies(
             code: String::new(),
             host_name: lobby.host_name.clone(),
             player_count: lobby.member_count as u32,
-            max_players: MAX_LOBBY_PLAYERS,
+            // What its host created it with; this peer's own size only if Steam has not said.
+            max_players: lobby
+                .member_limit
+                .map_or(steam_lobby_size(*max_lobby_players), |limit| limit as u32),
         })
         .collect();
 }
