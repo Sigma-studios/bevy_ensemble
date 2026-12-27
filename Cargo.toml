@@ -52,6 +52,9 @@ netmetrics = []
 # buttons are `ui_widgets::Button`s, pressed through UI picking: both are in bevy's default `ui`
 # features already, and named here so `DefaultPlugins` has them in a build that strips those.
 netdebug = ["netmetrics", "bevy/bevy_ui", "bevy/bevy_ui_render", "bevy/bevy_text", "bevy/bevy_color", "bevy/bevy_ui_widgets", "bevy/ui_picking", "bevy/bevy_render", "bevy/bevy_core_pipeline", "bevy/bevy_window", "dep:wgpu"]
+# For a game drawn with bevy's own 3D renderer: the panel tells the sun's shadow maps from the solid
+# objects exactly. Apart, because it names `bevy_pbr`, which a 2D game leaves out.
+netdebug_3d = ["netdebug", "bevy/bevy_pbr"]
 
 # bevy-steamworks pulls the safe `steamworks` wrapper, which transitively depends
 # on the crates.io `steamworks-sys`. bevy_ensemble_steam also depends on

@@ -40,26 +40,42 @@ pub struct FrameParts {
     pub main: [f32; 3],
     /// The render thread's: getting the frame ready, then writing and sending the draw calls.
     pub render: [f32; 2],
-    /// The graphics card's, where it is measured: the shadow maps, the 3D passes, the
-    /// post-processing, the interface.
-    pub gpu: Option<[f32; 4]>,
+    /// The graphics card's, where it is measured:
+    ///
+    /// 0. the shadow maps, every light's and every camera's, with the culling before them;
+    /// 1. the solid objects: opaque and cut-out ones, their depth or deferred prepass and what is
+    ///    worked out from it (ambient occlusion), and the sky;
+    /// 2. the see-through ones: blended (sprites too) and transmissive;
+    /// 3. the objects of the cameras that draw over another's picture, solid or not (a first-person
+    ///    arm's, a map's);
+    /// 4. the post-processing, every camera's;
+    /// 5. the interface, and the picture's copy to the window.
+    pub gpu: Option<[f32; 6]>,
 }
 
 pub(super) const MAIN_PARTS: [&str; 3] = ["Simulation", "Game", "Scene & layout"];
 pub(super) const RENDER_PARTS: [&str; 2] = ["Preparation", "Draw calls"];
 /// How many parts the graphics card's time has.
-pub(super) const GPU_PARTS: usize = 4;
+pub(super) const GPU_PARTS: usize = 6;
 
 impl FrameParts {
     /// The processor's time for a frame: its busier thread's (they work side by side), or both one
     /// after the other in a browser.
     pub fn cpu(&self) -> f32 {
-        let (main, render) = (self.main.iter().sum(), self.render.iter().sum());
+        let (main, render) = (self.main_thread(), self.render_thread());
         if cfg!(target_arch = "wasm32") {
             main + render
         } else {
             f32::max(main, render)
         }
+    }
+
+    pub fn main_thread(&self) -> f32 {
+        self.main.iter().sum()
+    }
+
+    pub fn render_thread(&self) -> f32 {
+        self.render.iter().sum()
     }
 
     pub fn gpu_total(&self) -> Option<f32> {
@@ -81,7 +97,7 @@ struct SharedTimes {
 #[derive(Default)]
 struct RenderTimes {
     render: [f32; 2],
-    gpu: Option<[f32; 4]>,
+    gpu: Option<[f32; GPU_PARTS]>,
 }
 
 impl Shared {
@@ -296,34 +312,51 @@ mod gpu {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU8, Ordering};
 
+    use bevy::core_pipeline::core_2d::{main_opaque_pass_2d, main_transparent_pass_2d};
+    use bevy::core_pipeline::core_3d::{main_opaque_pass_3d, main_transparent_pass_3d};
     use bevy::core_pipeline::schedule::{
         Core2d, Core2dSystems, Core3d, Core3dSystems, camera_driver,
     };
     use bevy::core_pipeline::upscaling::upscaling;
+    use bevy::ecs::schedule::ScheduleConfigs;
+    use bevy::ecs::system::ScheduleSystem;
     use bevy::prelude::*;
+    use bevy::render::camera::ExtractedCamera;
     use bevy::render::render_resource::{
         Buffer, BufferDescriptor, BufferUsages, MapMode, WgpuFeatures,
     };
     use bevy::render::renderer::{
-        RenderContext, RenderDevice, RenderGraph, RenderGraphSystems, RenderQueue,
+        CurrentView, RenderContext, RenderDevice, RenderGraph, RenderGraphSystems, RenderQueue,
     };
     use bevy::ui_render::ui_pass;
 
     use super::{GPU_PARTS, Shared};
 
-    /// Timestamps in a frame: enough for the shadows and eight cameras.
-    const MARKS: u32 = 32;
+    /// Timestamps in a frame: enough for nine cameras, at most seven each.
+    const MARKS: u32 = 64;
     /// Frames read back at once: the card is two or three behind.
     const SLOTS: usize = 6;
     const BYTES: u64 = MARKS as u64 * 8;
 
     /// What the card did since the timestamp before (its place in `FrameParts::gpu`).
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Part {
         Shadows = 0,
-        World = 1,
-        Glow = 2,
-        Interface = 3,
+        Solid = 1,
+        SeeThrough = 2,
+        OtherCameras = 3,
+        Effects = 4,
+        Interface = 5,
+    }
+
+    impl Part {
+        /// Whose time it is when the camera draws over another one's picture.
+        fn of_camera(self, on_top: bool) -> Part {
+            match self {
+                Part::Solid | Part::SeeThrough if on_top => Part::OtherCameras,
+                part => part,
+            }
+        }
     }
 
     const FREE: u8 = 0;
@@ -366,25 +399,73 @@ mod gpu {
                 read_back.in_set(RenderGraphSystems::Finish),
             ),
         );
+        // Between Bevy's render passes. Inside one there is no cutting: its opaque pass draws the
+        // solid objects, the cut-out ones and the skybox in a single `RenderPass`.
+        let shadows = cut(Part::Shadows).before(Core3dSystems::Prepass);
+        let solid = cut(Part::Solid)
+            .after(main_opaque_pass_3d)
+            .before(main_transparent_pass_3d);
+        // The sun's shadow maps are drawn in each camera's own schedule, in no fixed order with its
+        // prepass until this gives them one. With occlusion culling there is a second round of them
+        // after the prepass.
+        #[cfg(feature = "netdebug_3d")]
+        let (shadows, solid) = {
+            use bevy::pbr::{
+                EARLY_SHADOW_PASS, LATE_SHADOW_PASS, main_build_indirect_parameters,
+                main_transmissive_pass_3d, per_view_shadow_pass, shared_shadow_pass,
+            };
+            render.add_systems(
+                Core3d,
+                (
+                    cut(Part::Solid)
+                        .after(Core3dSystems::Prepass)
+                        .before(per_view_shadow_pass::<LATE_SHADOW_PASS>)
+                        .before(shared_shadow_pass::<LATE_SHADOW_PASS>),
+                    cut(Part::Shadows)
+                        .after(per_view_shadow_pass::<LATE_SHADOW_PASS>)
+                        .after(shared_shadow_pass::<LATE_SHADOW_PASS>)
+                        .before(main_build_indirect_parameters)
+                        .before(Core3dSystems::MainPass),
+                )
+                    .chain(),
+            );
+            (
+                shadows
+                    .after(per_view_shadow_pass::<EARLY_SHADOW_PASS>)
+                    .after(shared_shadow_pass::<EARLY_SHADOW_PASS>),
+                solid.before(main_transmissive_pass_3d),
+            )
+        };
         render.add_systems(
             Core3d,
             (
-                cut::<{ Part::Shadows as u8 }>.before(Core3dSystems::Prepass),
-                cut::<{ Part::World as u8 }>
+                shadows,
+                solid,
+                cut(Part::SeeThrough)
                     .after(Core3dSystems::MainPass)
                     .before(Core3dSystems::EarlyPostProcess),
-                cut::<{ Part::Glow as u8 }>
+                cut(Part::Effects)
                     .after(Core3dSystems::PostProcess)
                     .before(ui_pass)
                     .before(upscaling),
-                cut::<{ Part::Interface as u8 }>.after(upscaling),
+                cut(Part::Interface).after(upscaling),
             ),
         );
         render.add_systems(
             Core2d,
             (
-                cut::<{ Part::Shadows as u8 }>.before(Core2dSystems::Prepass),
-                cut::<{ Part::Interface as u8 }>.after(upscaling),
+                cut(Part::Shadows).before(Core2dSystems::Prepass),
+                cut(Part::Solid)
+                    .after(main_opaque_pass_2d)
+                    .before(main_transparent_pass_2d),
+                cut(Part::SeeThrough)
+                    .after(Core2dSystems::MainPass)
+                    .before(Core2dSystems::EarlyPostProcess),
+                cut(Part::Effects)
+                    .after(Core2dSystems::PostProcess)
+                    .before(ui_pass)
+                    .before(upscaling),
+                cut(Part::Interface).after(upscaling),
             ),
         );
     }
@@ -489,22 +570,30 @@ mod gpu {
         }
     }
 
-    /// A timestamp closing part `PART` of the frame.
-    fn cut<const PART: u8>(timer: Option<ResMut<GpuTimer>>, mut context: RenderContext) {
-        let Some(mut timer) = timer else { return };
-        let at = timer.parts.len() as u32 + 1;
-        if timer.into.is_none() || at >= MARKS {
-            return;
-        }
-        // What comes before the first camera is the shadow maps; between two, the next one's start.
-        let part = match PART {
-            0 if timer.parts.is_empty() => Part::Shadows,
-            0 | 1 => Part::World,
-            2 => Part::Glow,
-            _ => Part::Interface,
+    /// A system that writes a timestamp closing `part` of the camera being drawn.
+    fn cut(part: Part) -> ScheduleConfigs<ScheduleSystem> {
+        let system = move |timer: Option<ResMut<GpuTimer>>,
+                           view: Option<Res<CurrentView>>,
+                           cameras: Query<&ExtractedCamera>,
+                           mut context: RenderContext| {
+            let (Some(mut timer), Some(view)) = (timer, view) else {
+                return;
+            };
+            // The lamps' shadow maps run this schedule too, each face as a view of its own, before
+            // every camera: the first camera's shadows close them all.
+            let Ok(camera) = cameras.get(view.0) else {
+                return;
+            };
+            let at = timer.parts.len() as u32 + 1;
+            if timer.into.is_none() || at >= MARKS {
+                return;
+            }
+            timer
+                .parts
+                .push(part.of_camera(camera.sorted_camera_index_for_target > 0));
+            context.command_encoder().write_timestamp(&timer.set, at);
         };
-        timer.parts.push(part);
-        context.command_encoder().write_timestamp(&timer.set, at);
+        system.into_configs()
     }
 
     /// Copy the frame's timestamps to where they can be read.
@@ -550,14 +639,29 @@ mod gpu {
         use super::*;
 
         #[test]
-        fn timestamps_add_up_per_part() {
+        fn timestamps_add_up_per_part_over_the_cameras() {
             use Part::*;
-            // Shadows 1, world 4, the arm's start 0 and draw 1, glow 2, interface 0.5 (ms).
-            let times: Vec<u64> = [0u64, 1000, 5000, 5000, 6000, 8000, 8500, 0, 0].into();
-            let parts = [Shadows, World, World, World, Glow, Interface];
-            assert_eq!(spans(&times, &parts, 0.001), Some([1.0, 5.0, 2.0, 0.5]));
+            // The world's camera, then one that draws an arm and the interface over it.
+            let cuts = [Shadows, Solid, SeeThrough, Effects, Interface];
+            let parts: Vec<Part> = [false, true]
+                .iter()
+                .flat_map(|&on_top| cuts.map(|part| part.of_camera(on_top)))
+                .collect();
+            // How long each took (µs), then their timestamps, and what an unused query holds.
+            let took = [1000, 4000, 500, 2000, 0, 250, 700, 300, 125, 625];
+            let mut times = vec![7u64];
+            for t in took {
+                times.push(times[times.len() - 1] + t);
+            }
+            let total = (times[took.len()] - times[0]) as f32 * 0.001;
+            times.extend([0, 0]);
+            let got = spans(&times, &parts, 0.001).unwrap();
+            for (got, wanted) in got.iter().zip([1.25, 4.0, 0.5, 1.0, 2.125, 0.625]) {
+                assert!((got - wanted).abs() < 1e-4, "{got} for {wanted}");
+            }
+            assert!((got.iter().sum::<f32>() - total).abs() < 1e-3);
             // A counter that went back, and a frame without a camera.
-            assert_eq!(spans(&[5, 3], &[World], 1.0), None);
+            assert_eq!(spans(&[5, 3], &[Solid], 1.0), None);
             assert_eq!(spans(&[5], &[], 1.0), None);
         }
     }

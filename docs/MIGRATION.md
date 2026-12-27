@@ -21,6 +21,12 @@ the old text and presets on its second view (**Advanced**, or Shift + the toggle
   `bevy/bevy_window` (it had the first two through `bevy_ui_render`), and natively names `wgpu`, at
   Bevy's version, for its timestamp queries. An app without a renderer has the panel's counters and
   nothing to draw them on, as before.
+- **New feature:** `netdebug_3d`, off by default. Turn it on in a game drawn with Bevy's 3D renderer:
+  it needs `bevy/bevy_pbr`, and tells the sun's shadow maps from the solid objects on the graphics
+  card's graph.
+- If you tried the panel before it was released: the graphics card's time has six parts instead of
+  four, so `DiagnosticsStyle::gpu_parts`, `DiagnosticsColors::parts` and `FrameParts::gpu` are arrays
+  of six (shadows, solid objects, see-through ones, other cameras, effects, interface).
 - The route line says "no one connected" instead of a dash that Bevy's default font does not have.
 
 ## Steam lists every public lobby of the game, friends' first

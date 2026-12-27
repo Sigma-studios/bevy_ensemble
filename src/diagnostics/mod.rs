@@ -1,8 +1,8 @@
 //! The panel behind the toggle key (F3): what makes the frames slow or the ping bad, at a glance.
 //!
-//! - **Graphs** (what it opens on): the frame time with the processor's and the graphics card's, the
-//!   ping with its parts; under them what the processor's and the card's times are made of; then
-//!   the alerts, what is out of the ordinary in words.
+//! - **Graphs** (what it opens on): the frame time, and the ping with its parts; under them the
+//!   processor's and the graphics card's times with what they are made of; then the alerts, what is
+//!   out of the ordinary in words.
 //! - **Advanced**: the transport's figures and [`NetDebugExtras`](crate::NetDebugExtras) as text,
 //!   with the network simulation's presets — the only place that shows them.
 //!
@@ -139,8 +139,6 @@ enum Action {
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 enum Graph {
     Frame,
-    Cpu,
-    Gpu,
     Ping,
     Network,
     Held,
@@ -151,14 +149,19 @@ enum Graph {
 }
 
 impl Graph {
-    /// Its height (the panel's pixels).
+    /// Its height (the panel's pixels), the least one for a graph that [grows](Self::grows).
     fn height(self) -> f32 {
         match self {
             Graph::Frame | Graph::Ping => 64.0,
             Graph::MainThread | Graph::RenderThread => 40.0,
-            Graph::GpuParts => 114.0,
+            Graph::GpuParts => 96.0,
             _ => 34.0,
         }
+    }
+
+    /// The graph alone in its card: it takes the height the card beside it needs.
+    fn grows(self) -> bool {
+        matches!(self, Graph::Frame | Graph::GpuParts)
     }
 }
 
@@ -171,7 +174,9 @@ enum Figure {
     FrameTop,
     PartsTop,
     PingTop,
-    Cpu,
+    /// A thread's whole time, and the graphics card's.
+    MainThread,
+    RenderThread,
     Gpu,
     Ping,
     Whose,
@@ -188,8 +193,29 @@ enum Figure {
 }
 
 /// The mark beside what holds the frame rate back.
-#[derive(Component, Clone, Copy, PartialEq, Eq)]
-struct LimitTag(Limit);
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+enum LimitTag {
+    MainThread,
+    RenderThread,
+    Gpu,
+}
+
+impl LimitTag {
+    /// Which one shows: for the processor, its busier thread's.
+    fn shown(limit: Limit, frame: &FrameParts) -> Option<LimitTag> {
+        match limit {
+            Limit::Gpu => Some(LimitTag::Gpu),
+            Limit::Cpu if frame.render_thread() > frame.main_thread() => {
+                Some(LimitTag::RenderThread)
+            }
+            Limit::Cpu => Some(LimitTag::MainThread),
+            Limit::Unknown => None,
+        }
+    }
+}
+
+/// Between a card's edge and what is in it.
+const CARD_PADDING: f32 = 9.0;
 
 #[derive(Component)]
 struct AlertList;
@@ -388,7 +414,7 @@ fn card<'a>(
 ) -> EntityCommands<'a> {
     let mut card = parent.spawn(Node {
         width: look.len(width),
-        padding: UiRect::all(look.len(9.0)),
+        padding: UiRect::all(look.len(CARD_PADDING)),
         border_radius: look.corners(1.0),
         ..column(look, 6.0)
     });
@@ -410,7 +436,9 @@ fn plot(
             graph,
             Node {
                 width: Val::Percent(100.0),
-                height: look.len(graph.height()),
+                flex_basis: look.len(graph.height()),
+                flex_grow: if graph.grows() { 1.0 } else { 0.0 },
+                flex_shrink: 0.0,
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
                 ..default()
@@ -449,7 +477,7 @@ fn head(
     size: f32,
     figure: Figure,
     more: Option<Figure>,
-    tag: Option<Limit>,
+    tag: Option<LimitTag>,
 ) {
     parent.spawn(row(look, 5.0)).with_children(|line| {
         line.spawn(look.line(
@@ -468,9 +496,9 @@ fn head(
                 look.line(&look.fonts.body, "", 12.0, look.colors.text_dim),
             ));
         }
-        if let Some(limit) = tag {
+        if let Some(tag) = tag {
             let mut badge = line.spawn((
-                LimitTag(limit),
+                tag,
                 Node {
                     display: Display::None,
                     padding: UiRect::axes(look.len(6.0), look.len(1.0)),
@@ -547,10 +575,6 @@ fn graphs(look: &DiagnosticsStyle, panel: &mut ChildSpawnerCommands) {
                     None,
                 );
                 plot(look, card, Graph::Frame, Some(Figure::FrameTop), None);
-                pair(look, card, |left| {
-                    head(look, left, "CPU", 14.0, Figure::Cpu, None, Some(Limit::Cpu));
-                    plot(look, left, Graph::Cpu, None, None);
-                });
             });
             card(look, line, look.column_width).with_children(|card| {
                 head(
@@ -590,16 +614,43 @@ fn graphs(look: &DiagnosticsStyle, panel: &mut ChildSpawnerCommands) {
         })
         .with_children(|line| {
             card(look, line, look.column_width).with_children(|card| {
-                title(look, card, "CPU: game thread");
+                let head = |card: &mut _, name, figure, tag| {
+                    head(look, card, name, 20.0, figure, None, Some(tag));
+                };
+                head(
+                    card,
+                    "CPU: game thread",
+                    Figure::MainThread,
+                    LimitTag::MainThread,
+                );
                 plot(look, card, Graph::MainThread, Some(Figure::PartsTop), None);
                 legend(look, card, &MAIN_PARTS, 0, Figure::Main);
-                title(look, card, "CPU: render thread");
+                head(
+                    card,
+                    "CPU: render thread",
+                    Figure::RenderThread,
+                    LimitTag::RenderThread,
+                );
                 plot(look, card, Graph::RenderThread, None, None);
                 legend(look, card, &RENDER_PARTS, MAIN_PARTS.len(), Figure::Render);
             });
             card(look, line, look.column_width).with_children(|card| {
-                title(look, card, "GPU: graphics card");
-                plot(look, card, Graph::GpuParts, None, Some(Figure::NoGpu));
+                head(
+                    look,
+                    card,
+                    "GPU: graphics card",
+                    20.0,
+                    Figure::Gpu,
+                    None,
+                    Some(LimitTag::Gpu),
+                );
+                plot(
+                    look,
+                    card,
+                    Graph::GpuParts,
+                    Some(Figure::PartsTop),
+                    Some(Figure::NoGpu),
+                );
                 legend(look, card, &look.gpu_parts, 0, Figure::GpuPart);
             });
         });
@@ -611,35 +662,6 @@ fn graphs(look: &DiagnosticsStyle, panel: &mut ChildSpawnerCommands) {
 
 fn title(look: &DiagnosticsStyle, parent: &mut ChildSpawnerCommands, words: &str) {
     parent.spawn(look.line(&look.fonts.heading, words, 11.0, look.colors.text_dim));
-}
-
-/// The processor's graph and the graphics card's side by side, under the frame's.
-fn pair(
-    look: &DiagnosticsStyle,
-    card: &mut ChildSpawnerCommands,
-    cpu: impl FnOnce(&mut ChildSpawnerCommands),
-) {
-    let half = || Node {
-        flex_basis: Val::Px(0.0),
-        min_width: Val::Px(0.0),
-        flex_grow: 1.0,
-        ..column(look, 3.0)
-    };
-    card.spawn(row(look, 8.0)).with_children(|line| {
-        line.spawn(half()).with_children(cpu);
-        line.spawn(half()).with_children(|right| {
-            head(
-                look,
-                right,
-                "GPU",
-                14.0,
-                Figure::Gpu,
-                None,
-                Some(Limit::Gpu),
-            );
-            plot(look, right, Graph::Gpu, None, Some(Figure::NoGpu));
-        });
-    });
 }
 
 fn third(
@@ -728,8 +750,8 @@ struct Shown {
     read_at: Option<f64>,
 }
 
-/// The value at the top of the graphs: one for the frame's, one for its parts', one for the ping's,
-/// so the graphs side by side compare.
+/// The value at the top of the graphs: one for the frame's, one for all its parts', one for all the
+/// ping's, so the graphs of a kind compare.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Tops {
     frame: f32,
@@ -816,7 +838,8 @@ fn words(figure: Figure, shown: &Shown) -> String {
         Figure::FrameTop => format!("{:.0} ms, last {FRAME_SPAN:.0} s", shown.tops.frame),
         Figure::PartsTop => format!("{:.0} ms, last {FRAME_SPAN:.0} s", shown.tops.parts),
         Figure::PingTop => format!("{:.0} ms, last {PING_SPAN:.0} s", shown.tops.ping),
-        Figure::Cpu => frame(&|p| Some(p.cpu())),
+        Figure::MainThread => frame(&|p| Some(p.main_thread())),
+        Figure::RenderThread => frame(&|p| Some(p.render_thread())),
         Figure::Gpu => frame(&|p| p.gpu_total()),
         Figure::Ping => ping(|p| p.total()),
         Figure::Whose => shown.whose.clone(),
@@ -842,9 +865,14 @@ fn write_texts(shown: Res<Shown>, mut texts: Query<(&Figure, &mut Text)>) {
 }
 
 fn tag_the_limit(shown: Res<Shown>, mut tags: Query<(&LimitTag, &mut Node)>) {
-    let limit = shown.facts.frame.limit();
+    let shows = shown
+        .facts
+        .frame
+        .limit()
+        .zip(shown.figures)
+        .and_then(|(limit, frame)| LimitTag::shown(limit, &frame));
     for (tag, mut node) in &mut tags {
-        let display = if limit == Some(tag.0) {
+        let display = if shows == Some(*tag) {
             Display::Flex
         } else {
             Display::None
@@ -992,8 +1020,6 @@ fn paint(
         }
         let (marks, top, budget) = match graph {
             Graph::Frame => (line(&|p| p.frame), tops.frame, budget),
-            Graph::Cpu => (line(&|p| p.cpu()), tops.frame, budget),
-            Graph::Gpu => (line(&|p| p.gpu_total().unwrap_or(0.0)), tops.frame, budget),
             Graph::Ping => (ping(&|p| p.total()), tops.ping, None),
             Graph::Network => (ping(&|p| p.network), tops.ping, None),
             Graph::Held => (ping(&|p| p.held), tops.ping, None),
@@ -1007,8 +1033,12 @@ fn paint(
             ),
         };
         let plot = Plot { marks, top, budget };
-        // A plot's height in the panel's pixels is known: what one is worth here.
-        let px = size.y as f32 / graph.height();
+        // What one of the panel's pixels is worth here, by the side of the plot that is known.
+        let px = if graph.grows() {
+            size.x as f32 / (look.column_width - 2.0 * CARD_PADDING)
+        } else {
+            size.y as f32 / graph.height()
+        };
         let data = graph::paint(&plot, &paper, size.x as usize, size.y as usize, px);
         let picture = Image::new(
             Extent3d {
@@ -1161,6 +1191,65 @@ mod tests {
     }
 
     #[test]
+    fn the_whole_times_and_the_limit_are_beside_their_graphs() {
+        let mut app = app(NetDebugPlugin::default().visible());
+        let mut open = |main: [f32; 3], render, gpu: [f32; 6]| {
+            let mut history = DiagnosticsHistory::default();
+            let frame = 21.0;
+            for i in 0..60 {
+                history.push_frame(
+                    f64::from(i * 21) / 1000.0,
+                    FrameParts {
+                        frame,
+                        main,
+                        render,
+                        gpu: Some(gpu),
+                    },
+                );
+            }
+            let parts = history.figures().unwrap();
+            history.sample = Some(Facts {
+                frame: FrameFacts {
+                    frame,
+                    cpu: parts.cpu(),
+                    gpu: parts.gpu_total(),
+                    budget: Some(16.7),
+                    ..default()
+                },
+                ..default()
+            });
+            app.insert_resource(history);
+            std::thread::sleep(std::time::Duration::from_millis(260));
+            app.update();
+            let world = app.world_mut();
+            let tags: Vec<LimitTag> = world
+                .query::<(&LimitTag, &Node)>()
+                .iter(world)
+                .filter(|(_, node)| node.display == Display::Flex)
+                .map(|(tag, _)| *tag)
+                .collect();
+            let whole: Vec<String> = [Figure::MainThread, Figure::RenderThread, Figure::Gpu]
+                .iter()
+                .map(|figure| {
+                    let mut texts = world.query::<(&Figure, &Text)>();
+                    let mut found = texts.iter(world).filter(|(f, _)| *f == figure);
+                    found.next().unwrap().1.0.clone()
+                })
+                .collect();
+            (tags, whole)
+        };
+        let gpu = [1.0, 2.0, 0.5, 0.25, 0.5, 0.25];
+        let (tags, whole) = open([12.0, 4.0, 4.0], [1.0, 2.0], gpu);
+        assert_eq!(tags, [LimitTag::MainThread]);
+        assert_eq!(whole, ["20 ms", "3.0 ms", "4.5 ms"]);
+        let (tags, _) = open([1.0, 1.0, 1.0], [4.0, 16.0], gpu);
+        assert_eq!(tags, [LimitTag::RenderThread]);
+        let (tags, whole) = open([1.0; 3], [1.0; 2], gpu.map(|t| t * 4.5));
+        assert_eq!(tags, [LimitTag::Gpu]);
+        assert_eq!(whole[2], "20 ms");
+    }
+
+    #[test]
     fn a_preset_button_simulates_and_stays_lit() {
         let mut app = app(NetDebugPlugin::default().visible());
         let advanced = button_named(&mut app, "Advanced");
@@ -1250,7 +1339,7 @@ mod tests {
         let count = |what| drawn.iter().filter(|d| **d == what).count();
         assert_eq!(count(Drawn::Shape(PanelShape::Panel)), 1);
         assert_eq!(count(Drawn::Shape(PanelShape::Card)), 5);
-        assert_eq!(count(Drawn::Shape(PanelShape::LimitBadge)), 2);
+        assert_eq!(count(Drawn::Shape(PanelShape::LimitBadge)), 3);
         assert_eq!(count(Drawn::Button), 2);
         let (node, background) = world
             .query_filtered::<(&Node, Option<&BackgroundColor>), With<Panel>>()

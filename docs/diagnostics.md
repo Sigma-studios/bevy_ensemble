@@ -7,12 +7,11 @@ closed. Build with `default-features = false` to leave it out.
 It has two views. Two buttons choose; for a game that holds the mouse, Shift + the key does.
 
 - **Graphs**, what it opens on:
-  - the frame time of the last 10 seconds, with the processor's and the graphics card's under it, a
-    dashed line at the display's rate, and **LIMIT** beside whichever of the two holds the frame
-    rate under it;
+  - the frame time of the last 10 seconds, with a dashed line at the display's rate;
   - the ping of the last minute, with its parts: the network, the time the other side held the
     message, the jitter. With several connections, the worst one's;
-  - what the main thread's, the render thread's and the graphics card's times are made of;
+  - the main thread's, the render thread's and the graphics card's times, and what each is made of,
+    with **LIMIT** beside whichever of the three holds the frame rate under the display's;
   - **alerts**: what is out of the ordinary, in words, the gravest first.
 - **Advanced**: the transport's counters as text, the lines other crates add
   (`NetDebugExtras`), and the buttons that simulate a bad connection.
@@ -20,6 +19,29 @@ It has two views. Two buttons choose; for a game that holds the mouse, Shift + t
 The graphics card is timed natively, where its driver has timestamp queries
 (`TIMESTAMP_QUERY_INSIDE_ENCODERS`), and only while the graphs are open. Elsewhere, browsers
 included, the panel says it is not measured.
+
+### What the graphics card's parts are
+
+| Part | What is in it |
+| --- | --- |
+| Shadows | The shadow maps, every light's and every camera's, with the culling before them |
+| Solid objects | Opaque and cut-out objects, their depth or deferred prepass and what is worked out from it (ambient occlusion), the skybox |
+| See-through | Blended objects (sprites too) and transmissive ones |
+| Other cameras | The objects, solid or not, of the cameras that draw over another one's picture: a first-person arm's, a map's |
+| Effects | The post-processing, every camera's |
+| Interface | Bevy's UI, and the picture's copy to the window |
+
+They add up to the whole. The cuts are timestamps *between* render passes, so what Bevy draws in one
+pass is one part: opaque objects, cut-outs and the skybox are not told apart, nor is one object or
+material from another. For that, take a frame in RenderDoc, or the graphics card maker's own
+profiler. A card also overlaps the end of a pass with the start of the next: read a part as about
+that long.
+
+A sun's shadow maps are drawn amid each camera's passes, in no fixed order with its depth prepass.
+A game drawn with Bevy's 3D renderer turns on the **`netdebug_3d`** feature, which fixes that order so
+that they always count as shadows. It is apart because it names `bevy_pbr`, which a 2D game leaves
+out; without it, some of them may count as solid objects in a game with a depth prepass or occlusion
+culling.
 
 Everything below is in `bevy_ensemble::diagnostics`, except `NetDebugPlugin` and `NetDebugExtras`.
 
@@ -51,7 +73,7 @@ open panel is rebuilt.
 
 | Field | What it sets |
 | --- | --- |
-| `title`, `gpu_parts`, `graphics_advice` | The title, the names of the graphics card's parts, and what to do when the card is too slow (name your own settings) |
+| `title`, `gpu_parts`, `graphics_advice` | The title, the names of the graphics card's six parts (in the order above), and what to do when the card is too slow (name your own settings) |
 | `scale` | How the panel's pixels become the window's: `DiagnosticsScale::px(k)`, `DiagnosticsScale::window_height(lines)` (the same part of any window), or functions of your own |
 | `corner`, `margin`, `column_width`, `padding`, `gap`, `z_index` | Where it sits and how wide it is |
 | `fonts` | A `DiagnosticsFont` for the title, the headings, the figures, the buttons and the rest: any `TextFont`, a size factor, letter spacing, capitals |

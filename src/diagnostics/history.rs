@@ -11,7 +11,7 @@ use bevy::render::renderer::RenderAdapterInfo;
 use bevy::window::{Monitor, OnMonitor, PrimaryWindow};
 
 use super::alerts::{Facts, FrameFacts, PeerFacts};
-use super::probe::{FrameParts, LastFrame};
+use super::probe::{FrameParts, GPU_PARTS, LastFrame};
 use crate::{LobbyClient, PeerRoute, PeerRtt, PeerRttJitter, PeerSilence, PeerWireRtt};
 
 /// How far back the frames' graphs go (s), and the ping's.
@@ -129,7 +129,7 @@ impl DiagnosticsHistory {
     fn mean_over(&self, span: f64) -> Option<FrameParts> {
         let (newest, _) = self.frames.back()?;
         let mut sum = FrameParts::default();
-        let mut gpu = ([0.0f32; 4], 0u32);
+        let mut gpu = ([0.0f32; GPU_PARTS], 0u32);
         let mut n = 0u32;
         for (_, p) in self
             .frames
@@ -310,7 +310,7 @@ mod tests {
         FrameParts {
             frame: ms,
             main: [0.5, 1.0, 0.5],
-            gpu: Some([0.0, 2.0, 1.0, 0.5]),
+            gpu: Some([0.0, 2.0, 0.0, 0.0, 1.0, 0.5]),
             ..default()
         }
     }

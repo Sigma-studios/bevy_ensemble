@@ -28,9 +28,10 @@ pub struct DiagnosticsStyle {
     /// What to do when the graphics card holds the frame rate back, after "It takes 9.0 ms a
     /// frame: ". Name the game's own settings here.
     pub graphics_advice: Cow<'static, str>,
-    /// The names of the graphics card's parts: the shadow maps, the 3D pass, the post-processing,
-    /// and the interface.
-    pub gpu_parts: [Cow<'static, str>; 4],
+    /// The names of the graphics card's parts: the shadow maps, the solid objects, the see-through
+    /// ones, the objects of the cameras that draw over another's picture, the post-processing, and
+    /// the interface ([`FrameParts::gpu`](super::FrameParts::gpu) has what is in each).
+    pub gpu_parts: [Cow<'static, str>; 6],
     /// How the panel's pixels become the window's.
     pub scale: DiagnosticsScale,
     /// The corner of the window the panel sits in, and how far from its edges.
@@ -61,7 +62,9 @@ impl Default for DiagnosticsStyle {
             graphics_advice: "lower the graphics settings".into(),
             gpu_parts: [
                 "Shadows".into(),
-                "World".into(),
+                "Solid objects".into(),
+                "See-through".into(),
+                "Other cameras".into(),
                 "Effects".into(),
                 "Interface".into(),
             ],
@@ -219,9 +222,10 @@ pub struct DiagnosticsColors {
     pub plot_budget: Color,
     /// The line of a graph of one value.
     pub plot_line: Color,
-    /// The parts of the stacked graphs. The defaults were checked for every kind of colour vision:
+    /// The parts of the stacked graphs, from the bottom: the graphics card's take all six, the main
+    /// thread's the first three, the render thread's the next two. The defaults were checked for every kind of colour vision:
     /// neighbours stay apart on a dark plot.
-    pub parts: [Color; 5],
+    pub parts: [Color; 6],
 }
 
 impl Default for DiagnosticsColors {
@@ -254,6 +258,7 @@ impl Default for DiagnosticsColors {
                 Color::srgb_u8(31, 168, 116),
                 Color::srgb_u8(144, 133, 233),
                 Color::srgb_u8(201, 133, 0),
+                Color::srgb_u8(209, 71, 127),
             ],
         }
     }
