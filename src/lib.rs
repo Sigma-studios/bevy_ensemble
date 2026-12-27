@@ -72,6 +72,7 @@
 //! - [Lobbies](https://github.com/Sigma-studios/bevy_ensemble/blob/master/docs/lobbies.md) — creating, joining, and leaving lobbies
 //! - [Participants](https://github.com/Sigma-studios/bevy_ensemble/blob/master/docs/participants.md) — player roster and ownership
 //! - [Messaging](https://github.com/Sigma-studios/bevy_ensemble/blob/master/docs/messaging.md) — sending and receiving custom messages
+//! - [Diagnostics](https://github.com/Sigma-studios/bevy_ensemble/blob/master/docs/diagnostics.md) — the F3 panel: styling it, adding to it
 //! - [Writing a Backend](https://github.com/Sigma-studios/bevy_ensemble/blob/master/docs/backends.md) — implementing a platform backend
 //!
 //! # Testing a session
@@ -87,6 +88,8 @@ use bevy::prelude::*;
 mod broadcast;
 mod cadence;
 mod components;
+#[cfg(feature = "netdebug")]
+pub mod diagnostics;
 pub mod handshake;
 mod link_report;
 mod messages;
@@ -307,11 +310,11 @@ impl Plugin for EnsemblePlugin {
                 ),
             );
 
-        // The network debug overlay (+ its condition simulator and metrics) is opt-OUT:
+        // The diagnostics panel (+ its condition simulator and metrics) is opt-OUT:
         // installed automatically since the `netdebug` feature is on by default (release
         // included). It starts closed — press the toggle key (F3) to open it — and the
         // simulator sits on `NetPreset::Off` until you pick a profile in the panel, so it
-        // does nothing until asked. To customize (key, starting preset, start visible),
+        // does nothing until asked. To customize (key, look, starting preset, start visible),
         // add your own `NetDebugPlugin` *before* `EnsemblePlugin`; the guard below then
         // steps aside. To drop it entirely, build with `default-features = false`.
         //

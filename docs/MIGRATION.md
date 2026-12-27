@@ -4,6 +4,25 @@ One section per phase of the netcode overhaul, in the order they landed. Each na
 what to change in a consumer, and why. Both peers of a session must be built from the same
 commit; the join handshake enforces it from phase E2 onward.
 
+## F3 is a diagnostics panel, and takes the game's look
+
+The network overlay is now a panel with graphs of the frame time and the ping, alerts in words, and
+the old text and presets on its second view (**Advanced**, or Shift + the toggle key). See
+[`diagnostics.md`](diagnostics.md).
+
+- `NetDebugPlugin`, `NetDebugConfig` and `NetDebugExtras` work as before; nothing to change unless
+  you built `NetDebugPlugin` as a struct literal, which has a new field, `style`.
+- **New:** `bevy_ensemble::diagnostics`: `DiagnosticsStyle` (fonts, colours, size, place, and hooks for
+  shapes and buttons of the game's own), `DiagnosticsSystems::Keys` (a run condition for the toggle
+  key), `Diagnostics` (open it from code), `DiagnosticsAlerts`, `PeerLabel`, `SimulationTime`.
+- The panel opens on its graphs, not on the text. A game that read the overlay's text node, or hid
+  the panel to draw its own, uses the style instead.
+- `netdebug` now also switches on `bevy/bevy_render`, `bevy/bevy_core_pipeline` and
+  `bevy/bevy_window` (it had the first two through `bevy_ui_render`), and natively names `wgpu`, at
+  Bevy's version, for its timestamp queries. An app without a renderer has the panel's counters and
+  nothing to draw them on, as before.
+- The route line says "no one connected" instead of a dash that Bevy's default font does not have.
+
 ## Steam lists every public lobby of the game, friends' first
 
 **Breaking** for a game on the Steam backend. A `Public` lobby is now Steam's `Public` (it was

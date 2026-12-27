@@ -1,0 +1,131 @@
+# The diagnostics panel
+
+Press **F3** in a game that uses `bevy_ensemble` and a panel says what makes its frames slow or its
+connection bad. It comes with the `netdebug` feature (on by default): `EnsemblePlugin` installs it,
+closed. Build with `default-features = false` to leave it out.
+
+It has two views. Two buttons choose; for a game that holds the mouse, Shift + the key does.
+
+- **Graphs**, what it opens on:
+  - the frame time of the last 10 seconds, with the processor's and the graphics card's under it, a
+    dashed line at the display's rate, and **LIMIT** beside whichever of the two holds the frame
+    rate under it;
+  - the ping of the last minute, with its parts: the network, the time the other side held the
+    message, the jitter. With several connections, the worst one's;
+  - what the main thread's, the render thread's and the graphics card's times are made of;
+  - **alerts**: what is out of the ordinary, in words, the gravest first.
+- **Advanced**: the transport's counters as text, the lines other crates add
+  (`NetDebugExtras`), and the buttons that simulate a bad connection.
+
+The graphics card is timed natively, where its driver has timestamp queries
+(`TIMESTAMP_QUERY_INSIDE_ENCODERS`), and only while the graphs are open. Elsewhere, browsers
+included, the panel says it is not measured.
+
+Everything below is in `bevy_ensemble::diagnostics`, except `NetDebugPlugin` and `NetDebugExtras`.
+
+## Setting it up
+
+Add your own `NetDebugPlugin` *before* `EnsemblePlugin`, which then steps aside:
+
+```rust,ignore
+app.add_plugins((
+    NetDebugPlugin::default()
+        .toggle_key(KeyCode::F10) // or .no_toggle_key()
+        .style(my_style()),
+    EnsemblePlugin,
+));
+```
+
+The key is something else's on some screen: give the set that reads it a condition.
+
+```rust,ignore
+app.configure_sets(Update, DiagnosticsSystems::Keys.run_if(not(in_state(Screen::Editor))));
+```
+
+To open the panel from a menu or a console, write the `Diagnostics` resource (`open`, `view`).
+
+## Making it look like your game
+
+`DiagnosticsStyle` is a resource. Pass it to `NetDebugPlugin::style`, or insert it at any time: an
+open panel is rebuilt.
+
+| Field | What it sets |
+| --- | --- |
+| `title`, `gpu_parts`, `graphics_advice` | The title, the names of the graphics card's parts, and what to do when the card is too slow (name your own settings) |
+| `scale` | How the panel's pixels become the window's: `DiagnosticsScale::px(k)`, `DiagnosticsScale::window_height(lines)` (the same part of any window), or functions of your own |
+| `corner`, `margin`, `column_width`, `padding`, `gap`, `z_index` | Where it sits and how wide it is |
+| `fonts` | A `DiagnosticsFont` for the title, the headings, the figures, the buttons and the rest: any `TextFont`, a size factor, letter spacing, capitals |
+| `colors` | Every colour, the graphs' included |
+| `border`, `corner_radius` | The plain shapes' |
+| `shape` | A hook that draws the shapes instead (the panel, its cards, the badges) |
+| `button` | A hook that makes the buttons instead |
+
+```rust,ignore
+fn my_style() -> DiagnosticsStyle {
+    DiagnosticsStyle {
+        title: "PERFORMANCE".into(),
+        graphics_advice: "lower Shadows or Resolution".into(),
+        scale: DiagnosticsScale::window_height(720.0),
+        corner: PanelCorner::TopRight,
+        fonts: DiagnosticsFonts::all(TextFont { font: MY_FONT.into(), ..default() }),
+        colors: DiagnosticsColors { limit: MY_ACCENT, ..default() },
+        ..default()
+    }
+}
+```
+
+### Shapes and buttons of your own
+
+`shape` gets each shape's entity, with its `Node` and no background, and inserts what your UI is drawn with:
+
+```rust,ignore
+shape: Some(Arc::new(|shape, entity| {
+    match shape {
+        PanelShape::Panel => entity.insert(MySlab::dark()),
+        PanelShape::Card => entity.insert(BackgroundColor(MY_CARD)),
+        PanelShape::LimitBadge => entity.insert(MySlab::accent()),
+        PanelShape::AlertBadge(Severity::Bad) => entity.insert(MySlab::red()),
+        PanelShape::AlertBadge(Severity::Notice) => entity.insert(MySlab::yellow()),
+    };
+})),
+```
+
+`button` gets an entity with a `PanelButton` (its label, and whether it is the current choice) and a
+`bevy::ui_widgets::Button`; insert its `Node`, its look and its label. The panel listens for the
+widget's `Activate`. When the choice moves the button is not made again, only
+`PanelButton::selected` changes: repaint on `Changed<PanelButton>`.
+
+```rust,ignore
+button: Some(Arc::new(|button, entity| {
+    entity.insert(my_button(&button.label, button.selected));
+})),
+```
+
+## Telling it what it cannot know
+
+- **Alerts**: `DiagnosticsAlerts::set("my_netcode", alerts)`, a list per source, replaced as a whole.
+  They are sorted in with the panel's own by their `Severity`.
+- **Lines of text** for the advanced view: `NetDebugExtras::set("key", line)`.
+- **Names**: a `PeerLabel` on the entity that carries a peer's `PeerRtt` (a host's `LobbyClient`s;
+  the lobby, on a client). Without it, "a player" and "the host".
+- **The simulation's time**: the panel times `RunFixedMainLoop`. If your simulation runs elsewhere, or
+  shares it with other work, write how long it has taken since the start in `SimulationTime`.
+
+```rust,ignore
+fn warn_of_loss(mut alerts: ResMut<DiagnosticsAlerts>, loss: Res<SnapshotLoss>) {
+    alerts.set(
+        "my_netcode",
+        (loss.share > 0.03).then(|| {
+            Alert::bad(
+                format!("{:.0} % of the host's updates lost", loss.share * 100.0),
+                "Packets dropped on the way here",
+            )
+        }),
+    );
+}
+```
+
+## Pictures of the panel
+
+To check a style without playing, fill `DiagnosticsHistory` yourself (`push_frame`, `push_ping`) and
+set its `sample`: the panel then shows those facts and records nothing over them.

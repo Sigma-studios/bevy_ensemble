@@ -1,14 +1,15 @@
-//! Interactive dev overlay: live network metrics + clickable netsim preset toggles.
+//! The diagnostics panel's plugin: live frame and network figures + clickable netsim presets.
 //!
 //! Gated by the `netdebug` feature, which is on by default — so this and the whole
 //! [`crate::netsim`] simulator ship at runtime in release too. It is **opt-out**:
 //! [`EnsemblePlugin`](crate::EnsemblePlugin) installs [`NetDebugPlugin::default`] for you.
 //! The panel **starts closed** (press the toggle key — F3 by default — to open it) and the
 //! simulator sits on [`NetPreset::Off`] until you pick a profile in the panel, so it does
-//! nothing until asked. Built on plain Bevy UI so it needs no extra dependency and renders
-//! in any game that already has a camera, native or WASM, on either transport backend.
+//! nothing until asked. Built on plain Bevy UI so it renders in any game that already has a
+//! camera, native or WASM, on either transport backend. What it shows is
+//! [`crate::diagnostics`].
 //!
-//! To **customize** it (toggle key, starting preset, start open), add your own
+//! To **customize** it (toggle key, look, starting preset, start open), add your own
 //! `NetDebugPlugin` *before* `EnsemblePlugin` — the auto-install then steps aside:
 //!
 //! ```rust,ignore
@@ -16,6 +17,10 @@
 //! app.add_plugins(
 //!     NetDebugPlugin::default()
 //!         .toggle_key(KeyCode::F3)          // press to show/hide (default F3)
+//!         .style(DiagnosticsStyle {         // fonts, colours, shapes, place, size
+//!             title: "PERFORMANCE".into(),
+//!             ..default()
+//!         })
 //!         .default_preset(NetPreset::FourG) // start the shim on this preset
 //!         .visible(),                       // start with the panel open (default: closed)
 //! );
@@ -28,10 +33,10 @@
 use std::time::Duration;
 
 use bevy::prelude::*;
-use bevy::ui_widgets::{Activate, ActivateOnPress, Button};
 
 use crate::{
     PeerRoute, PeerRtt, PeerSilence, PeerWireRtt,
+    diagnostics::{self, AdvancedText, Diagnostics, DiagnosticsStyle},
     netmetrics::NetMetrics,
     netsim::{NetPreset, NetSim},
 };
@@ -48,12 +53,14 @@ use crate::{
 pub struct NetDebugPlugin {
     /// Key that shows/hides the panel. `None` disables the hotkey entirely.
     pub toggle_key: Option<KeyCode>,
-    /// Whether the panel is visible when the app starts.
+    /// Whether the panel is open when the app starts.
     pub start_visible: bool,
     /// Preset the simulator starts on (overridden by `ENSEMBLE_NETSIM` if `env_override`).
     pub default_preset: NetPreset,
     /// Whether the `ENSEMBLE_NETSIM` environment variable may override `default_preset`.
     pub env_override: bool,
+    /// The panel's look. `None`: the [`DiagnosticsStyle`] resource already there, or the default.
+    pub style: Option<DiagnosticsStyle>,
 }
 
 impl Default for NetDebugPlugin {
@@ -65,6 +72,7 @@ impl Default for NetDebugPlugin {
             start_visible: false,
             default_preset: NetPreset::Off,
             env_override: true,
+            style: None,
         }
     }
 }
@@ -100,6 +108,12 @@ impl NetDebugPlugin {
         self
     }
 
+    /// Give the panel the game's look.
+    pub fn style(mut self, style: DiagnosticsStyle) -> Self {
+        self.style = Some(style);
+        self
+    }
+
     /// Ignore the `ENSEMBLE_NETSIM` environment variable.
     pub fn ignore_env(mut self) -> Self {
         self.env_override = false;
@@ -128,17 +142,23 @@ impl Plugin for NetDebugPlugin {
             env_override: self.env_override,
         })
         .init_resource::<NetDebugExtras>()
-        .add_systems(Startup, (apply_initial_preset, spawn_overlay))
-        .add_systems(
-            Update,
-            (toggle_overlay, update_overlay_text, tint_preset_buttons),
-        )
-        .add_observer(handle_preset_buttons);
+        .add_systems(Startup, apply_initial_preset);
+        if let Some(style) = &self.style {
+            app.insert_resource(style.clone());
+        }
+        diagnostics::plugin(app);
+        if self.start_visible {
+            app.world_mut().resource_mut::<Diagnostics>().open = true;
+        }
+    }
+
+    fn finish(&self, app: &mut App) {
+        diagnostics::finish(app);
     }
 }
 
-/// Extra overlay lines contributed by the game (or other crates), appended below
-/// the built-in metrics in the F3 panel.
+/// Extra lines contributed by the game (or other crates), appended below the built-in metrics in
+/// the panel's advanced view.
 ///
 /// Keyed so multiple contributors don't clobber each other and the ordering stays
 /// stable. Set your line each frame (or whenever it changes) and remove the key to
@@ -177,22 +197,6 @@ pub struct NetDebugConfig {
     pub env_override: bool,
 }
 
-/// Marker for the panel root, so the toggle system can flip its visibility.
-#[derive(Component)]
-struct NetOverlayRoot;
-
-/// Marker for the text node whose contents we rewrite each frame.
-#[derive(Component)]
-struct NetOverlayText;
-
-/// Marks a preset button and records which preset it selects.
-#[derive(Component, Clone, Copy)]
-struct PresetButton(NetPreset);
-
-const PANEL_BG: Color = Color::srgba(0.0, 0.0, 0.0, 0.75);
-const BTN_IDLE: Color = Color::srgb(0.18, 0.18, 0.20);
-const BTN_ACTIVE: Color = Color::srgb(0.15, 0.55, 0.30);
-
 /// Parse a preset name (case-insensitive) from a string such as an env var.
 fn parse_preset(value: &str) -> Option<NetPreset> {
     match value.trim().to_ascii_lowercase().as_str() {
@@ -222,98 +226,6 @@ fn apply_initial_preset(config: Res<NetDebugConfig>, mut sim: ResMut<NetSim>) {
     }
 }
 
-/// Spawn the overlay: a top-left panel with a metrics text block and a preset button row.
-fn spawn_overlay(mut commands: Commands, config: Res<NetDebugConfig>) {
-    let start_visibility = if config.start_visible {
-        Visibility::Inherited
-    } else {
-        Visibility::Hidden
-    };
-
-    commands
-        .spawn((
-            NetOverlayRoot,
-            Node {
-                position_type: PositionType::Absolute,
-                top: Val::Px(8.0),
-                left: Val::Px(8.0),
-                flex_direction: FlexDirection::Column,
-                padding: UiRect::all(Val::Px(8.0)),
-                row_gap: Val::Px(6.0),
-                ..default()
-            },
-            BackgroundColor(PANEL_BG),
-            GlobalZIndex(i32::MAX),
-            start_visibility,
-        ))
-        .with_children(|panel| {
-            panel.spawn((
-                NetOverlayText,
-                Text::new("net: …"),
-                TextFont {
-                    font_size: FontSize::Px(13.0),
-                    ..default()
-                },
-                TextColor(Color::srgb(0.85, 0.9, 0.95)),
-            ));
-
-            panel
-                .spawn(Node {
-                    flex_direction: FlexDirection::Row,
-                    column_gap: Val::Px(4.0),
-                    ..default()
-                })
-                .with_children(|row| {
-                    for preset in NetPreset::ALL {
-                        row.spawn((
-                            Button,
-                            // As the old `Interaction::Pressed` did: the preset applies on the
-                            // press, not when the pointer is let go.
-                            ActivateOnPress,
-                            PresetButton(preset),
-                            Node {
-                                padding: UiRect::axes(Val::Px(6.0), Val::Px(3.0)),
-                                ..default()
-                            },
-                            BackgroundColor(BTN_IDLE),
-                        ))
-                        .with_children(|btn| {
-                            btn.spawn((
-                                Text::new(preset.label()),
-                                TextFont {
-                                    font_size: FontSize::Px(12.0),
-                                    ..default()
-                                },
-                                TextColor(Color::WHITE),
-                            ));
-                        });
-                    }
-                });
-        });
-}
-
-/// Show/hide the panel when the configured toggle key is pressed.
-fn toggle_overlay(
-    // `Option` so the auto-installed overlay is safe in headless/server apps that never
-    // add an input backend — there the resource is absent and we simply do nothing.
-    keys: Option<Res<ButtonInput<KeyCode>>>,
-    config: Res<NetDebugConfig>,
-    mut root: Query<&mut Visibility, With<NetOverlayRoot>>,
-) {
-    let (Some(key), Some(keys)) = (config.toggle_key, keys) else {
-        return;
-    };
-    if !keys.just_pressed(key) {
-        return;
-    }
-    for mut visibility in root.iter_mut() {
-        *visibility = match *visibility {
-            Visibility::Hidden => Visibility::Inherited,
-            _ => Visibility::Hidden,
-        };
-    }
-}
-
 /// Format a bytes/sec value compactly.
 fn fmt_rate(bytes_per_sec: f64) -> String {
     if bytes_per_sec >= 1_000_000.0 {
@@ -325,8 +237,8 @@ fn fmt_rate(bytes_per_sec: f64) -> String {
     }
 }
 
-/// Rewrite the metrics text each frame from the current counters, RTT and netsim state.
-fn update_overlay_text(
+/// Rewrite the advanced view's text each frame from the current counters, RTT and netsim state.
+pub(crate) fn write_metrics_text(
     metrics: Res<NetMetrics>,
     sim: Res<NetSim>,
     time: Res<Time>,
@@ -337,7 +249,7 @@ fn update_overlay_text(
         Option<&PeerRoute>,
     )>,
     extras: Res<NetDebugExtras>,
-    mut text: Single<&mut Text, With<NetOverlayText>>,
+    mut text: Single<&mut Text, With<AdvancedText>>,
     // Lightly smoothed frame time so the fps readout doesn't flicker.
     mut smoothed_dt: Local<f64>,
 ) {
@@ -379,7 +291,7 @@ fn update_overlay_text(
         .count();
     let known = peers.iter().filter(|(.., route)| route.is_some()).count();
     let route_line = match (peer_count, known, relayed) {
-        (0, _, _) => "route: —".to_string(),
+        (0, _, _) => "route: no one connected".to_string(),
         // Nothing has been nominated yet, or the transport does not report it.
         (_, 0, _) => "route: pending".to_string(),
         (_, _, 0) => format!("route: direct ({known}/{peer_count})"),
@@ -431,34 +343,5 @@ fn update_overlay_text(
         out.push_str(&extras.0[key]);
     }
 
-    ***text = out;
-}
-
-/// Apply a preset when its button is pressed.
-fn handle_preset_buttons(
-    activate: On<Activate>,
-    buttons: Query<&PresetButton>,
-    mut sim: ResMut<NetSim>,
-) {
-    if let Ok(button) = buttons.get(activate.entity) {
-        sim.set_preset(button.0);
-        info!("netsim: preset set to `{}`", button.0.label());
-    }
-}
-
-/// Highlight whichever preset button is currently active.
-fn tint_preset_buttons(
-    sim: Res<NetSim>,
-    mut buttons: Query<(&PresetButton, &mut BackgroundColor)>,
-) {
-    if !sim.is_changed() {
-        return;
-    }
-    for (button, mut bg) in buttons.iter_mut() {
-        bg.0 = if button.0 == sim.preset {
-            BTN_ACTIVE
-        } else {
-            BTN_IDLE
-        };
-    }
+    text.set_if_neq(Text(out));
 }

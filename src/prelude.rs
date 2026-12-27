@@ -86,7 +86,8 @@ pub use crate::{PersistedResourcePlugin, Storage};
 #[cfg(feature = "netmetrics")]
 pub use crate::{NetMetrics, NetMetricsPlugin};
 
-// Interactive network debug overlay + condition simulator (feature `netdebug`).
+// Diagnostics panel + network condition simulator (feature `netdebug`). Its styling and extension
+// types are in `bevy_ensemble::diagnostics`.
 #[cfg(feature = "netdebug")]
 pub use crate::{
     ChannelModel, NetDebugConfig, NetDebugExtras, NetDebugPlugin, NetPreset, NetSim, NetSimClock,

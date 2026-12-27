@@ -26,6 +26,11 @@ serde_json = { version = "1", optional = true }
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 web-sys = { version = "0.3", features = ["Window", "Storage"] }
 
+# The graphics card's timestamp queries, which Bevy does not re-export (`netdebug`). Bevy's own
+# version, none of its features asked for. Not in a browser: WebGL2 has none.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+wgpu = { version = "30", default-features = false, optional = true }
+
 # Both network features are on by default (release included) so the tooling is
 # always available at runtime. Nothing runs until the game opts in by adding the
 # relevant plugin — the compiled-in code is inert without it. Strip it entirely
@@ -40,13 +45,13 @@ persistence = ["dep:serde_json"]
 # Lightweight network counters (bytes/packets in & out, sampled rates).
 # A handful of integer adds at the packet boundary once `NetMetricsPlugin` is added.
 netmetrics = []
-# Interactive overlay: live metrics window + toggleable network-condition
-# simulation (delay / jitter / loss / duplication). Implies `netmetrics`.
-# Inert until the game adds `NetDebugPlugin`, so it costs nothing when unused.
-# The overlay is bevy UI, so this is where the UI half of bevy is switched on. Its preset
+# Diagnostics panel: graphs of the frame time and the ping, alerts, live metrics, and a toggleable
+# network-condition simulation (delay / jitter / loss / duplication). Implies `netmetrics`.
+# Closed, it costs a few clock reads a frame.
+# The panel is bevy UI, and times the renderer: this is where those halves of bevy are switched on. Its preset
 # buttons are `ui_widgets::Button`s, pressed through UI picking: both are in bevy's default `ui`
 # features already, and named here so `DefaultPlugins` has them in a build that strips those.
-netdebug = ["netmetrics", "bevy/bevy_ui", "bevy/bevy_ui_render", "bevy/bevy_text", "bevy/bevy_color", "bevy/bevy_ui_widgets", "bevy/ui_picking"]
+netdebug = ["netmetrics", "bevy/bevy_ui", "bevy/bevy_ui_render", "bevy/bevy_text", "bevy/bevy_color", "bevy/bevy_ui_widgets", "bevy/ui_picking", "bevy/bevy_render", "bevy/bevy_core_pipeline", "bevy/bevy_window", "dep:wgpu"]
 
 # bevy-steamworks pulls the safe `steamworks` wrapper, which transitively depends
 # on the crates.io `steamworks-sys`. bevy_ensemble_steam also depends on
