@@ -225,7 +225,7 @@ impl Sources<'_, '_> {
     fn budget(&self) -> Option<f32> {
         let monitor = self.window.as_ref().and_then(|on| on.as_ref())?;
         let mhz = self.monitors.get(monitor.0).ok()?.refresh_rate_millihertz?;
-        (mhz > 0).then(|| 1.0e6 / mhz as f32)
+        (mhz > 0).then_some(1.0e6 / mhz as f32)
     }
 
     fn peers(&self) -> Vec<PeerFacts> {
