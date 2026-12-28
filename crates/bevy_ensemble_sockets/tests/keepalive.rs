@@ -63,13 +63,16 @@ fn a_frozen_app_keeps_answering_and_its_backlog_stays_bounded() {
 
     // `b` is frozen from here on. `a` runs frames for three seconds, pinging and streaming
     // unreliable packets at it the way a host streams snapshots, and notes every stretch in which
-    // it heard nothing from `b`.
+    // it heard nothing from `b`. A machine too busy to send twice the backlog cap in that time (a
+    // shared runner: 472 packets) goes on until it has.
     let watch = Duration::from_secs(3);
+    let enough = 2 * MAX_QUEUED_UNRELIABLE;
+    let give_up = Duration::from_secs(60);
     let start = Instant::now();
     let mut last_heard = start;
     let mut longest_silence = Duration::ZERO;
     let mut sent = 0usize;
-    while start.elapsed() < watch {
+    while start.elapsed() < watch || (sent < enough && start.elapsed() < give_up) {
         a.send_keepalives();
         for _ in 0..4 {
             a.send_with_mode(vec![1, 2, 3, 4].into_boxed_slice(), B, false);
@@ -93,7 +96,7 @@ fn a_frozen_app_keeps_answering_and_its_backlog_stays_bounded() {
          connection is fine; it answers every {KEEPALIVE_INTERVAL:?}"
     );
     assert!(
-        sent > MAX_QUEUED_UNRELIABLE,
+        sent >= enough,
         "the test must outrun the backlog cap to say anything about it ({sent} sent)"
     );
 
