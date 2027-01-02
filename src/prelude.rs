@@ -19,6 +19,8 @@ pub use crate::{
     EnsembleTransportAppExt,
     // Lobby components
     Host,
+    // Values the host owns
+    HostOwnedPlugin,
     // Session requests
     JoinLobby,
     LeaveLobby,

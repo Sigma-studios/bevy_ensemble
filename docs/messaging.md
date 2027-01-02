@@ -115,6 +115,23 @@ fn handle_move_intents(
 }
 ```
 
+## Values the Host Owns
+
+For what the host decides and everybody reads — the lobby's settings, the map that was picked — there
+is no message to write. `HostOwnedPlugin<T>` keeps the resource `T` the host's on every peer:
+
+```rust,ignore
+app.add_plugins(HostOwnedPlugin::<LobbySettings>::default());
+
+// On the host. Everybody else just reads `Res<LobbySettings>`.
+fn set_rounds(mut settings: ResMut<LobbySettings>) {
+    settings.rounds = 5;
+}
+```
+
+It is sent when it changes and to each player who joins. A new host keeps the value and says it from
+then on. A client has it on loan: out of the lobby, its resource is put back to what it was before.
+
 ## Message Encoding Pipeline
 
 Understanding the internal pipeline can help with debugging:

@@ -4,6 +4,12 @@ One section per phase of the netcode overhaul, in the order they landed. Each na
 what to change in a consumer, and why. Both peers of a session must be built from the same
 commit; the join handshake enforces it from phase E2 onward.
 
+## A resource the host owns
+
+New, and opt-in: `HostOwnedPlugin<T>` keeps a resource the same as the host's on every peer, in place
+of a message, its resends and its late joiners written by hand. See *Values the Host Owns* in
+`messaging.md`. Adding it registers a message, so every build in a lobby must have it.
+
 ## Lobbies say more in the list
 
 `LobbyMetadata` is a resource of short texts about the hosted lobby, listed to everybody: see *What a

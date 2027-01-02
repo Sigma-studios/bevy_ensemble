@@ -91,6 +91,7 @@ mod components;
 #[cfg(feature = "netdebug")]
 pub mod diagnostics;
 pub mod handshake;
+mod host_owned;
 mod link_report;
 mod messages;
 mod metadata;
@@ -121,6 +122,7 @@ pub use broadcast::{
 pub use cadence::Cadence;
 pub use components::*;
 pub use handshake::{HandshakeVerified, ProtocolHandshake};
+pub use host_owned::HostOwnedPlugin;
 pub use link_report::{LinkEntry, ParticipantLink, ParticipantLinks};
 pub use messages::*;
 pub use metadata::LobbyMetadata;
