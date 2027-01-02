@@ -391,7 +391,8 @@ pub(crate) struct ServerListing {
     pub asked: Option<bool>,
 }
 
-/// Join the lobby whose code is in the page's URL, once, at startup.
+/// Join the lobby whose code is in the page's URL, once: on the first frame, or on the first one
+/// that [`JoinFromUrlSystems`] is let run.
 ///
 /// `https://…/index.html?room=ABCD` drops a player straight into a friend's lobby: "join my game"
 /// is a link, not a code read aloud. The value goes through [`JoinWebrtcLobbyByCode`], so it is
@@ -402,6 +403,15 @@ pub(crate) struct ServerListing {
 ///
 /// ```rust,ignore
 /// app.add_plugins(JoinFromUrlPlugin::default()); // `?room=CODE`
+/// ```
+///
+/// A game that asks a new player for a name first has the link wait for it:
+///
+/// ```rust,ignore
+/// app.add_plugins(JoinFromUrlPlugin::default())
+///     .configure_sets(Update, JoinFromUrlSystems.run_if(
+///         |profile: Res<LocalPlayerData<Profile>>| !profile.0.name.is_empty(),
+///     ));
 /// ```
 #[cfg(feature = "client")]
 pub struct JoinFromUrlPlugin {
@@ -416,25 +426,39 @@ impl Default for JoinFromUrlPlugin {
     }
 }
 
+/// What follows the link of [`JoinFromUrlPlugin`], in [`Update`]. Give it a run condition to put
+/// that off; the link is followed once, on the first frame the condition holds.
+#[cfg(feature = "client")]
+#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct JoinFromUrlSystems;
+
 #[cfg(feature = "client")]
 impl Plugin for JoinFromUrlPlugin {
     fn build(&self, app: &mut App) {
-        let param = self.param;
-        app.add_systems(
-            Startup,
-            move |mut join: MessageWriter<JoinWebrtcLobbyByCode>| {
-                let Some(code) = page_query_param(param) else {
-                    return;
-                };
-                let code = protocol::normalize_lobby_code(&code);
-                if code.is_empty() {
-                    return;
-                }
-                info!("joining lobby {code} from the page URL");
-                join.write(JoinWebrtcLobbyByCode(code));
-            },
-        );
+        follow_link(app, self.param, page_url);
     }
+}
+
+#[cfg(feature = "client")]
+fn follow_link(app: &mut App, param: &'static str, url: fn() -> Option<String>) {
+    app.add_systems(
+        Update,
+        (move |mut join: MessageWriter<JoinWebrtcLobbyByCode>, mut followed: Local<bool>| {
+            if std::mem::replace(&mut *followed, true) {
+                return;
+            }
+            let Some(code) = url().and_then(|url| query_param_of(&url, param)) else {
+                return;
+            };
+            let code = protocol::normalize_lobby_code(&code);
+            if code.is_empty() {
+                return;
+            }
+            info!("joining lobby {code} from the page URL");
+            join.write(JoinWebrtcLobbyByCode(code));
+        })
+        .in_set(JoinFromUrlSystems),
+    );
 }
 
 /// The value of the query parameter `name` in the page's URL, as written there. `None` when it is
@@ -470,7 +494,36 @@ fn query_param_of(url: &str, name: &str) -> Option<String> {
 
 #[cfg(all(test, feature = "client"))]
 mod query_param_tests {
-    use super::query_param_of;
+    use bevy::prelude::*;
+
+    use super::{JoinFromUrlSystems, JoinWebrtcLobbyByCode, follow_link, query_param_of};
+
+    #[derive(Resource, Default)]
+    struct Name(&'static str);
+
+    #[test]
+    fn a_link_waits_for_its_condition_and_is_followed_once() {
+        let mut app = App::new();
+        app.add_message::<JoinWebrtcLobbyByCode>()
+            .init_resource::<Name>()
+            .configure_sets(
+                Update,
+                JoinFromUrlSystems.run_if(|name: Res<Name>| !name.0.is_empty()),
+            );
+        follow_link(&mut app, "room", || Some("https://x/?room=abcd".into()));
+        let joined = |app: &mut App| {
+            app.update();
+            app.world_mut()
+                .resource_mut::<Messages<JoinWebrtcLobbyByCode>>()
+                .drain()
+                .map(|join| join.0)
+                .collect::<Vec<_>>()
+        };
+        assert!(joined(&mut app).is_empty(), "joined before the name");
+        app.world_mut().resource_mut::<Name>().0 = "Zoé";
+        assert_eq!(joined(&mut app), ["ABCD"]);
+        assert!(joined(&mut app).is_empty(), "joined twice");
+    }
 
     #[test]
     fn a_query_parameter_is_read_from_a_page_url() {

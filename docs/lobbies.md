@@ -50,7 +50,8 @@ Only one hosted lobby is allowed at a time. Additional `StartHosting` messages a
 
 A lobby is **public** — listed in [`PublicLobbies`](#querying-lobbies) for anybody running the same
 game — unless it is hosted **private**, which keeps it out of every listing: it is joined only by
-its code, or a link that carries it (`?room=ABCD` with `JoinFromUrlPlugin`).
+its code, or a link that carries it (`?room=ABCD` with `JoinFromUrlPlugin`, which can wait for the
+player to have a name: see `JoinFromUrlSystems`).
 
 ```rust,ignore
 fn host_privately(mut writer: MessageWriter<StartHosting>) {

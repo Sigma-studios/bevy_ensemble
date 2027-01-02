@@ -4,6 +4,12 @@ One section per phase of the netcode overhaul, in the order they landed. Each na
 what to change in a consumer, and why. Both peers of a session must be built from the same
 commit; the join handshake enforces it from phase E2 onward.
 
+## A join link can wait
+
+Nothing to change. `JoinFromUrlPlugin` joined in `Startup`; it now joins in the first `Update`, in
+the new system set `JoinFromUrlSystems`. Give the set a run condition (the player has a name) and
+the link is followed once, on the first frame it holds.
+
 ## A stored value that cannot be read is set aside
 
 Nothing to change. `PersistedResourcePlugin` wrote the default over a value it could not read back,
