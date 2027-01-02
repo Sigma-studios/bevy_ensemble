@@ -4,6 +4,12 @@ One section per phase of the netcode overhaul, in the order they landed. Each na
 what to change in a consumer, and why. Both peers of a session must be built from the same
 commit; the join handshake enforces it from phase E2 onward.
 
+## A stored value that cannot be read is set aside
+
+Nothing to change. `PersistedResourcePlugin` wrote the default over a value it could not read back,
+which destroyed it. The old value is now moved to `<key>.unreadable` first, and
+`Storage::set_aside(key)` does the same for a game that reads its `Storage` itself.
+
 ## Keep-alives run on the real clock
 
 WebRTC only; nothing to change. A client told the signalling server it was there on `Time`, which a

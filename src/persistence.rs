@@ -138,7 +138,59 @@ impl Storage {
             warn!("could not keep `{key}`");
         }
     }
+
+    /// Move what is kept under `key` to `<key>.unreadable`, so that writing under `key` again does
+    /// not destroy it. Over whatever was set aside before, and nothing when nothing is there.
+    ///
+    /// For a value that is there and cannot be used: one [`read`](Self::read) gives and the game
+    /// cannot decode, or a file it gives nothing for because it is not text or could not be opened.
+    /// [`PersistedResourcePlugin`] does this by itself.
+    pub fn set_aside(&self, key: &str) {
+        let aside = format!("{key}{ASIDE}");
+        let moved = match &self.0 {
+            Backend::Nowhere => return,
+            Backend::Memory(kept) => {
+                let Ok(mut kept) = kept.lock() else {
+                    return;
+                };
+                let Some(value) = kept.remove(key) else {
+                    return;
+                };
+                kept.insert(aside.clone(), value);
+                true
+            }
+            #[cfg(target_arch = "wasm32")]
+            Backend::Page => {
+                let Some(value) = page::read(key) else {
+                    return;
+                };
+                let moved = page::write(&aside, &value);
+                if moved {
+                    page::remove(key);
+                }
+                moved
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Backend::Directory(dir) => {
+                let (Some(from), Some(to)) = (file_for(dir, key), file_for(dir, &aside)) else {
+                    return;
+                };
+                match std::fs::rename(from, to) {
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+                    result => result.is_ok(),
+                }
+            }
+        };
+        if moved {
+            warn!("what was kept as `{key}` could not be used; it is now `{aside}`");
+        } else {
+            warn!("what was kept as `{key}` could not be used, nor moved to `{aside}`");
+        }
+    }
 }
+
+/// What [`Storage::set_aside`] adds to a key.
+const ASIDE: &str = ".unreadable";
 
 /// The platform's config directory, found from the environment rather than from a crate: it is
 /// three variables, and none of them needs a dependency.
@@ -198,15 +250,23 @@ mod page {
     pub fn write(key: &str, value: &str) -> bool {
         local_storage().is_some_and(|storage| storage.set_item(key, value).is_ok())
     }
+
+    pub fn remove(key: &str) {
+        if let Some(storage) = local_storage() {
+            let _ = storage.remove_item(key);
+        }
+    }
 }
 
 /// A resource that is written to the [`Storage`] whenever it changes, and read back at startup.
 ///
 /// `key` is the storage key, `<game>.<name>` — see [`Storage`].
 ///
-/// A stored value that no longer decodes — an older build wrote a different shape — is ignored
-/// and the resource keeps its default. That is on purpose: a half-read profile silently carrying
-/// one stale field is worse than a fresh one the player sets again.
+/// A stored value that cannot be read back — an older build wrote a different shape, a file was
+/// cut short — leaves the resource at its default. That is on purpose: a half-read profile silently
+/// carrying one stale field is worse than a fresh one the player sets again. The default is then
+/// stored in its place, and the old value is kept under `<key>.unreadable`
+/// ([`Storage::set_aside`]), where it can still be repaired by hand.
 pub struct PersistedResourcePlugin<T> {
     key: &'static str,
     marker: PhantomData<T>,
@@ -254,6 +314,8 @@ fn load<T: Resource + DeserializeOwned>(
     under: Res<PersistedUnder<T>>,
 ) {
     let Some(text) = storage.read(under.key) else {
+        // Nothing there, which this does nothing about, or a file that could not be read.
+        storage.set_aside(under.key);
         return;
     };
     match serde_json::from_str::<T>(&text) {
@@ -264,6 +326,7 @@ fn load<T: Resource + DeserializeOwned>(
                 "stored `{}` could not be read back and was ignored: {error}",
                 under.key
             );
+            storage.set_aside(under.key);
         }
     }
 }
@@ -326,16 +389,42 @@ mod tests {
         assert_eq!(second.world().resource::<Profile>().name, "SIGMA");
     }
 
-    /// What an older build left behind. Ignored, not half-applied.
+    /// What an older build left behind. Ignored, not half-applied, and still there to repair once
+    /// the default has been stored in its place.
     #[test]
     fn a_stored_value_of_the_wrong_shape_is_ignored() {
         let storage = Storage::in_memory();
         storage.write("test.profile", r#"{"name":"SIGMA","hue":3}"#);
         let mut app = App::new();
-        app.insert_resource(storage)
+        app.insert_resource(storage.clone())
             .add_plugins(PersistedResourcePlugin::<Profile>::new("test.profile"));
         app.update();
         assert_eq!(*app.world().resource::<Profile>(), Profile::default());
+        assert_eq!(
+            storage.read("test.profile.unreadable").as_deref(),
+            Some(r#"{"name":"SIGMA","hue":3}"#)
+        );
+        assert!(storage.read("test.profile").unwrap().contains("\"hair\""));
+    }
+
+    /// A file that is not text reads as nothing at all, and is still not written over.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_file_that_cannot_be_read_is_set_aside() {
+        let dir = std::env::temp_dir().join(format!("ensemble-aside-{}", std::process::id()));
+        let broken = b"{\"name\":\"\xff".as_slice();
+        std::fs::create_dir_all(dir.join("test")).unwrap();
+        std::fs::write(dir.join("test/profile"), broken).unwrap();
+        let mut app = App::new();
+        app.insert_resource(Storage::in_directory(&dir))
+            .add_plugins(PersistedResourcePlugin::<Profile>::new("test.profile"));
+        app.update();
+        assert_eq!(
+            std::fs::read(dir.join("test/profile.unreadable")).unwrap(),
+            broken
+        );
+        assert!(dir.join("test/profile").exists(), "the default is stored");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A file per key, under a folder per game, and nothing written for a key that would be a path.
