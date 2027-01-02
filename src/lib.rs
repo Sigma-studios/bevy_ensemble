@@ -102,6 +102,8 @@ mod netdebug;
 mod netmetrics;
 #[cfg(feature = "netdebug")]
 pub mod netsim;
+#[cfg(feature = "netmetrics")]
+mod netsummary;
 pub(crate) mod observers;
 pub mod outbound;
 #[cfg(feature = "persistence")]
@@ -139,6 +141,8 @@ pub use netdebug::{NetDebugConfig, NetDebugExtras, NetDebugPlugin};
 pub use netmetrics::{NetMetrics, NetMetricsPlugin};
 #[cfg(feature = "netdebug")]
 pub use netsim::{ChannelModel, NetPreset, NetSim, NetSimClock, NetSimConfig, NetSimPlugin};
+#[cfg(feature = "netmetrics")]
+pub use netsummary::{NetSummary, NetSummaryPlugin};
 pub use outbound::{MAX_DATAGRAM_BYTES, OutboundBatches, UNRELIABLE_ADVISORY_BYTES};
 #[cfg(feature = "persistence")]
 pub use persistence::{PersistedResourcePlugin, Storage};

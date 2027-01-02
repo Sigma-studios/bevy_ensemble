@@ -147,6 +147,23 @@ fn warn_of_loss(mut alerts: ResMut<DiagnosticsAlerts>, loss: Res<SnapshotLoss>) 
 }
 ```
 
+## A line in the log
+
+`NetSummaryPlugin` (feature `netmetrics`, on by default) is for the session nobody was watching. Every
+30 seconds, and at once when a peer goes, it logs:
+
+```text
+net: hosting, 30 s, 8.1 kB/s in, 41.7 kB/s out; 0x2: direct, rtt 45 ± 3 ms, loss 0.3 %; 0x3: gone (TimedOut), relayed, rtt 130 ± 42 ms, loss 21.0 %, silent 10.0 s
+```
+
+```rust,ignore
+app.add_plugins(NetSummaryPlugin { every: Duration::from_secs(10) });
+```
+
+Everything is since the line before. The loss is of round trips: pings that got no answer. The bytes
+are every connection's together. A game with counters of its own reads the `NetSummary` message and
+logs them at the same moment.
+
 ## Pictures of the panel
 
 To check a style without playing, fill `DiagnosticsHistory` yourself (`push_frame`, `push_ping`) and

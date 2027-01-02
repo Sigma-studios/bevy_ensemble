@@ -100,7 +100,7 @@ pub use crate::{PersistedResourcePlugin, Storage};
 
 // Network metrics (feature `netmetrics`).
 #[cfg(feature = "netmetrics")]
-pub use crate::{NetMetrics, NetMetricsPlugin};
+pub use crate::{NetMetrics, NetMetricsPlugin, NetSummaryPlugin};
 
 // Diagnostics panel + network condition simulator (feature `netdebug`). Its styling and extension
 // types are in `bevy_ensemble::diagnostics`.

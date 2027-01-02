@@ -194,10 +194,38 @@ impl HeardFrom {
     }
 }
 
-/// The newest pong sequence number accepted from a peer, so a duplicate or a replay of an old
-/// pong cannot be folded into the estimate twice.
+/// The unreliable pongs accepted from a peer: the newest, so a duplicate or a replay of an old
+/// pong cannot be folded into the estimate twice, and how many, for the loss
+/// [`NetSummaryPlugin`](crate::NetSummaryPlugin) reports.
 #[derive(Component, Debug, Clone, Copy)]
-pub(crate) struct PeerLastPongSeq(pub u32);
+pub(crate) struct PongCount {
+    newest: u32,
+    /// The newest when the count began.
+    #[cfg_attr(not(feature = "netmetrics"), allow(dead_code))]
+    from: u32,
+    heard: u32,
+}
+
+impl PongCount {
+    fn hear(&mut self, seq: u32) {
+        self.newest = self.newest.max(seq);
+        self.heard += 1;
+    }
+
+    /// The part of the pings, up to the newest one answered, that got no answer. `None` if none
+    /// was answered. The pings after it may still be on their way, and say nothing yet.
+    #[cfg(feature = "netmetrics")]
+    pub(crate) fn loss(&self) -> Option<f32> {
+        let sent = self.newest - self.from;
+        (sent > 0).then(|| 1.0 - (self.heard as f32 / sent as f32).min(1.0))
+    }
+
+    #[cfg(feature = "netmetrics")]
+    pub(crate) fn restart(&mut self) {
+        self.from = self.newest;
+        self.heard = 0;
+    }
+}
 
 /// How long a peer may go without being heard from before it is treated as gone.
 ///
@@ -464,7 +492,7 @@ pub(crate) fn receive_pongs(
             Option<&PeerWireRtt>,
             Option<&PeerRttJitter>,
             Option<&PeerReliableRtt>,
-            Option<&PeerLastPongSeq>,
+            Option<&PongCount>,
         ),
         With<LobbyClient>,
     >,
@@ -474,7 +502,7 @@ pub(crate) fn receive_pongs(
             Option<&PeerWireRtt>,
             Option<&PeerRttJitter>,
             Option<&PeerReliableRtt>,
-            Option<&PeerLastPongSeq>,
+            Option<&PongCount>,
         ),
         (With<Lobby>, Without<Host>),
     >,
@@ -530,7 +558,7 @@ pub(crate) fn receive_pongs(
         // The reliable and unreliable pongs for one sequence number arrive separately and both
         // count; a second pong on the *same* channel for a sequence already folded does not.
         // The sequence high-water mark is per channel pair, kept on the unreliable one.
-        if !pong.reliable && prev_seq.is_some_and(|last| pong.seq <= last.0) {
+        if !pong.reliable && prev_seq.is_some_and(|last| pong.seq <= last.newest) {
             continue;
         }
         accepted_this_run.push((sender, pong.seq, pong.reliable));
@@ -557,8 +585,19 @@ pub(crate) fn receive_pongs(
                 previous_mean,
                 sample.e2e,
             )),
-            PeerLastPongSeq(pong.seq),
         ));
+        // Two pongs can come in one frame, and each counts.
+        commands
+            .entity(entity)
+            .queue_silenced(move |mut peer: EntityWorldMut| {
+                let mut count = peer.get::<PongCount>().copied().unwrap_or(PongCount {
+                    newest: 0,
+                    from: pong.seq - 1,
+                    heard: 0,
+                });
+                count.hear(pong.seq);
+                peer.insert(count);
+            });
     }
 }
 

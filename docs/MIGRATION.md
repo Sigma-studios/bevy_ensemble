@@ -4,6 +4,11 @@ One section per phase of the netcode overhaul, in the order they landed. Each na
 what to change in a consumer, and why. Both peers of a session must be built from the same
 commit; the join handshake enforces it from phase E2 onward.
 
+## A network line in the log
+
+New, and opt-in: `NetSummaryPlugin` logs the connection type, round trip, loss and bytes at an
+interval and when a peer goes. See *A line in the log* in `diagnostics.md`.
+
 ## Large transfers
 
 New, and opt-in: `TransferPlugin` and `SendTransfer` send what does not fit a message, with progress,

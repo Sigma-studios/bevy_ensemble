@@ -60,7 +60,7 @@ use crate::{
     PeerRoute, PeerRtt, PeerRttJitter, PeerSilence, PeerWireRtt, PendingLobby, PlayerUUID,
     ReceivedEnsembleMessage, RemoveLobbyParticipant, SeatRemoval, SendMode,
     handshake::ProtocolMatched,
-    ping::{EnsemblePong, PeerLastPongSeq},
+    ping::{EnsemblePong, PongCount},
     registry::HeldUntilVerified,
     session::{CloseLobby, LeaveLobby, LobbyLeft, LobbyLeftReason},
 };
@@ -289,7 +289,7 @@ pub(crate) type HostLinkState = (
     PeerReliableRtt,
     PeerRttJitter,
     PeerSilence,
-    PeerLastPongSeq,
+    PongCount,
     LivenessGrace,
     PeerRoute,
 );
