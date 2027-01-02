@@ -391,6 +391,15 @@ pub(crate) struct ServerListing {
     pub asked: Option<bool>,
 }
 
+/// On a hosted lobby, what the signalling server was last told it says about itself, and when. See
+/// `systems::publish_lobby_metadata`.
+#[cfg(feature = "client")]
+#[derive(Component, Clone, Debug)]
+pub(crate) struct ServerMetadata {
+    pub told: bevy_ensemble::LobbyMetadata,
+    pub at: bevy_ensemble::Instant,
+}
+
 /// Join the lobby whose code is in the page's URL, once: on the first frame, or on the first one
 /// that [`JoinFromUrlSystems`] is let run.
 ///
@@ -745,7 +754,11 @@ impl Plugin for BevyEnsembleWebrtcPlugin {
                     // have been read: an answer can then never arrive before the pending lobby
                     // is marked with the request it answers, and be taken for one nobody wants.
                     systems::create_lobby.after(systems::apply_lobby_events),
-                    systems::publish_lobby_visibility.after(systems::apply_lobby_events),
+                    (
+                        systems::publish_lobby_visibility,
+                        systems::publish_lobby_metadata,
+                    )
+                        .after(systems::apply_lobby_events),
                     systems::join_requested_lobbies.after(systems::apply_lobby_events),
                     systems::join_requested_lobbies_by_code.after(systems::apply_lobby_events),
                     systems::refresh_lobby_list,

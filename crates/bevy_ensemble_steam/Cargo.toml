@@ -13,6 +13,7 @@ bevy = { version = "0.20", default-features = false, features = ["std", "bevy_lo
 bevy-steamworks = { git = "https://github.com/extrawurst/bevy_steamworks", rev = "8882c209c8e6d2ecb318a0ec60446109700c9ceb" }
 bevy_ensemble = { path = "../.." }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 # Raw Steamworks FFI. Needed because the published safe `steamworks` crate does
 # not yet expose `Matchmaking::request_lobby_data` (it exists on steamworks-rs
 # `master` but is unreleased), so we call `SteamAPI_ISteamMatchmaking_RequestLobbyData`

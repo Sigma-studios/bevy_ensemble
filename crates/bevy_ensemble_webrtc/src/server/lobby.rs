@@ -13,8 +13,9 @@ use dashmap::Entry;
 use rand::Rng;
 
 use crate::protocol::{
-    CAPABILITY_HOST_MIGRATION, CAPABILITY_LOBBY_VISIBILITY, LobbyInfo, RequestId, ServerMessage,
-    SignallingError, normalize_lobby_code,
+    CAPABILITY_HOST_MIGRATION, CAPABILITY_LOBBY_VISIBILITY, ListedLobby, LobbyInfo,
+    MAX_METADATA_BYTES, MAX_METADATA_ENTRIES, RequestId, ServerMessage, SignallingError,
+    normalize_lobby_code,
 };
 
 use super::state::{LobbyState, ServerState};
@@ -118,6 +119,7 @@ pub fn create_lobby(
                 game,
                 host_migration,
                 listed,
+                metadata: Vec::new(),
             }),
             Entry::Occupied(_) => continue,
         };
@@ -261,6 +263,35 @@ pub fn set_lobby_listed(state: &ServerState, host_uuid: u128, listed: bool) {
             state.send_to(uuid, message.clone());
         }
     }
+}
+
+/// What the lobby `host_uuid` hosts says about itself from now on. Ignored, with a warning, from a
+/// connection that hosts no lobby. See [`ClientMessage::SetLobbyMetadata`].
+///
+/// [`ClientMessage::SetLobbyMetadata`]: crate::protocol::ClientMessage::SetLobbyMetadata
+pub fn set_lobby_metadata(
+    state: &ServerState,
+    host_uuid: u128,
+    mut metadata: Vec<(String, String)>,
+) {
+    let lobby_id = state
+        .connections
+        .get(&host_uuid)
+        .and_then(|conn| conn.lobby_id);
+    let hosted = lobby_id
+        .and_then(|lobby_id| state.lobbies.get_mut(&lobby_id))
+        .filter(|lobby| lobby.host_uuid == host_uuid);
+    let Some(mut lobby) = hosted else {
+        tracing::warn!("Ignoring SetLobbyMetadata from {host_uuid}: it hosts no lobby");
+        return;
+    };
+    metadata.truncate(MAX_METADATA_ENTRIES);
+    let mut bytes = 0;
+    metadata.retain(|(key, value)| {
+        bytes += key.len() + value.len();
+        bytes <= MAX_METADATA_BYTES
+    });
+    lobby.metadata = metadata;
 }
 
 pub fn join_lobby_by_code(
@@ -449,9 +480,12 @@ fn disconnect(state: &ServerState, members: &[u128], reason: &str) {
 /// See [`ClientMessage::DeclareGame`], [`ClientMessage::SetLobbyListed`] and
 /// [`Limits::unlist_after`](super::Limits::unlist_after).
 ///
+/// `with_metadata` is whether the asker declared
+/// [`CAPABILITY_LOBBY_METADATA`](crate::protocol::CAPABILITY_LOBBY_METADATA).
+///
 /// [`ClientMessage::DeclareGame`]: crate::protocol::ClientMessage::DeclareGame
 /// [`ClientMessage::SetLobbyListed`]: crate::protocol::ClientMessage::SetLobbyListed
-pub fn list_lobbies(state: &ServerState, game: &str) -> ServerMessage {
+pub fn list_lobbies(state: &ServerState, game: &str, with_metadata: bool) -> ServerMessage {
     let now = tokio::time::Instant::now();
     // A host whose game has stopped sending — a hidden tab, a minimised window — is still
     // connected, and its lobby still joinable by code, but nobody browsing should be offered a
@@ -462,7 +496,7 @@ pub fn list_lobbies(state: &ServerState, game: &str) -> ServerMessage {
             .get(&host)
             .is_some_and(|conn| conn.app_quiet(&state.limits, now))
     };
-    let lobbies = state
+    let lobbies: Vec<ListedLobby> = state
         .lobbies
         .iter()
         .filter(|entry| {
@@ -471,15 +505,24 @@ pub fn list_lobbies(state: &ServerState, game: &str) -> ServerMessage {
         })
         .map(|entry| {
             let lobby = entry.value();
-            LobbyInfo {
-                lobby_id: lobby.lobby_id,
-                code: lobby.code.clone(),
-                host_name: lobby.host_name.clone(),
-                player_count: lobby.members.len() as u32,
-                max_players: lobby.max_players,
+            ListedLobby {
+                info: LobbyInfo {
+                    lobby_id: lobby.lobby_id,
+                    code: lobby.code.clone(),
+                    host_name: lobby.host_name.clone(),
+                    player_count: lobby.members.len() as u32,
+                    max_players: lobby.max_players,
+                },
+                metadata: lobby.metadata.clone(),
             }
         })
         .collect();
 
-    ServerMessage::LobbyList { lobbies }
+    if with_metadata {
+        ServerMessage::LobbyListWithMetadata { lobbies }
+    } else {
+        ServerMessage::LobbyList {
+            lobbies: lobbies.into_iter().map(|lobby| lobby.info).collect(),
+        }
+    }
 }

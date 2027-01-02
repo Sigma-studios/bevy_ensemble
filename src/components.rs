@@ -172,7 +172,7 @@ impl Default for MaxLobbyPlayers {
 ///
 /// Used by backends that support lobby discovery (e.g. WebRTC signaling server).
 /// The [`PublicLobbies`] resource contains a list of these.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct PublicLobbyInfo {
     /// Backend-specific lobby identifier (e.g. server-assigned u64 for WebRTC).
     pub lobby_id: u64,
@@ -184,6 +184,8 @@ pub struct PublicLobbyInfo {
     pub player_count: u32,
     /// Maximum number of players allowed.
     pub max_players: u32,
+    /// What its host says about it: empty for a host, or a platform, that says nothing.
+    pub metadata: crate::LobbyMetadata,
 }
 
 /// Whether a lobby is listed for anybody to find, or reachable only by its code.

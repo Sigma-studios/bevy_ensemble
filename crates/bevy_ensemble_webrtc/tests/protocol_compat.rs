@@ -7,8 +7,8 @@
 //! the last commit before any variant was appended. They are never edited.
 
 use bevy_ensemble_webrtc::protocol::{
-    CAPABILITY_HOST_MIGRATION, ClientMessage, LobbyInfo, ServerMessage, SignallingError, decode,
-    encode,
+    CAPABILITY_HOST_MIGRATION, CAPABILITY_LOBBY_METADATA, ClientMessage, LobbyInfo, ServerMessage,
+    SignallingError, decode, encode,
 };
 use serde::{Deserialize, Serialize};
 
@@ -623,4 +623,316 @@ fn the_visibility_messages_fail_to_decode_on_a_pre_visibility_peer() {
                 | bevy_ensemble_webrtc::protocol::CAPABILITY_TYPED_REQUESTS),
         0
     );
+}
+
+/// The protocol at `d425f3f`, the last commit before lobby metadata: the server deployed then, and
+/// the games pinned before. Frozen like `pre_e5`, and never edited.
+mod pre_metadata {
+    use bevy_ensemble_webrtc::protocol::{LobbyInfo, SignallingError};
+    use serde::{Deserialize, Serialize};
+
+    type RequestId = u32;
+
+    #[derive(Debug, Serialize, Deserialize)]
+    pub enum ClientMessage {
+        Authenticate {
+            display_name: String,
+        },
+        CreateLobby {
+            max_players: u32,
+        },
+        JoinLobby {
+            lobby_id: u64,
+        },
+        JoinLobbyByCode {
+            code: String,
+        },
+        LeaveLobby,
+        ListLobbies,
+        Signal {
+            receiver_uuid: u128,
+            data: String,
+        },
+        KeepAlive,
+        SetDisplayName {
+            display_name: String,
+        },
+        DeclareCapabilities {
+            capabilities: u64,
+        },
+        CloseLobby,
+        DeclareGame {
+            game: String,
+        },
+        CreateLobbyRequest {
+            request: RequestId,
+            max_players: u32,
+        },
+        JoinLobbyRequest {
+            request: RequestId,
+            lobby_id: u64,
+        },
+        JoinLobbyByCodeRequest {
+            request: RequestId,
+            code: String,
+        },
+        CancelRequest {
+            request: RequestId,
+        },
+        Signals {
+            request: RequestId,
+            receiver_uuid: u128,
+            signals: Vec<String>,
+        },
+        CreateLobbyWithVisibility {
+            request: RequestId,
+            max_players: u32,
+            listed: bool,
+        },
+        SetLobbyListed {
+            request: RequestId,
+            listed: bool,
+        },
+    }
+
+    #[derive(Debug, Serialize, Deserialize)]
+    pub enum ServerMessage {
+        Welcome {
+            player_uuid: u128,
+        },
+        LobbyCreated {
+            lobby_id: u64,
+            code: String,
+        },
+        LobbyJoined {
+            lobby_id: u64,
+            host_uuid: u128,
+            existing_members: Vec<u128>,
+        },
+        LobbyError {
+            reason: String,
+        },
+        PlayerJoined {
+            player_uuid: u128,
+        },
+        PlayerLeft {
+            player_uuid: u128,
+        },
+        LobbyList {
+            lobbies: Vec<LobbyInfo>,
+        },
+        Disconnected {
+            reason: String,
+        },
+        Signal {
+            sender_uuid: u128,
+            data: String,
+        },
+        LobbyMigratable {
+            lobby_id: u64,
+            idle_timeout_secs: u32,
+        },
+        HostChanged {
+            lobby_id: u64,
+            previous_host: u128,
+            new_host: u128,
+            code: String,
+            members: Vec<u128>,
+        },
+        ServerHello {
+            capabilities: u64,
+        },
+        Refused {
+            request: Option<RequestId>,
+            error: SignallingError,
+        },
+        LobbyCreatedFor {
+            request: RequestId,
+            lobby_id: u64,
+            code: String,
+        },
+        LobbyJoinedFor {
+            request: RequestId,
+            lobby_id: u64,
+            host_uuid: u128,
+            existing_members: Vec<u128>,
+            code: String,
+        },
+        Signals {
+            sender_uuid: u128,
+            signals: Vec<String>,
+        },
+        LobbyListed {
+            lobby_id: u64,
+            listed: bool,
+        },
+    }
+}
+
+/// Metadata on a peer from before it: neither half is mistaken for something it knows, and the
+/// capability is a bit it gives no meaning to. Neither half is ever sent to one.
+#[test]
+fn the_metadata_messages_fail_to_decode_on_a_pre_metadata_peer() {
+    let set = ClientMessage::SetLobbyMetadata {
+        request: 1,
+        metadata: vec![("map".into(), "arena".into())],
+    };
+    let list = ServerMessage::LobbyListWithMetadata {
+        lobbies: Vec::new(),
+    };
+    assert!(!decodes_as::<pre_metadata::ClientMessage>(&bytes(&set)));
+    assert!(!decodes_as::<pre_visibility::ClientMessage>(&bytes(&set)));
+    assert!(!decodes_as::<pre_e5::ClientMessage>(&bytes(&set)));
+    assert!(!decodes_as::<pre_metadata::ServerMessage>(&bytes(&list)));
+    assert!(!decodes_as::<pre_visibility::ServerMessage>(&bytes(&list)));
+    assert!(!decodes_as::<pre_e5::ServerMessage>(&bytes(&list)));
+    assert_eq!(CAPABILITY_LOBBY_METADATA & OLD_CAPABILITIES, 0);
+
+    // The two variants `pre_visibility` does not have keep their bytes.
+    for message in [
+        ClientMessage::CreateLobbyWithVisibility {
+            request: 1,
+            max_players: 8,
+            listed: false,
+        },
+        ClientMessage::SetLobbyListed {
+            request: 1,
+            listed: true,
+        },
+    ] {
+        assert!(round_trips_as::<pre_metadata::ClientMessage>(&bytes(
+            &message
+        )));
+    }
+    assert!(round_trips_as::<pre_metadata::ServerMessage>(&bytes(
+        &ServerMessage::LobbyListed {
+            lobby_id: 5,
+            listed: true,
+        }
+    )));
+}
+
+/// What a server at `d425f3f` offers.
+const OLD_CAPABILITIES: u64 = 0b111;
+
+/// A new client, hosting with metadata, against a server that speaks the protocol of `d425f3f` and
+/// nothing newer: everything it sends is read, and its lobby is hosted and listed, without the
+/// metadata.
+#[test]
+fn a_client_with_metadata_hosts_on_a_server_from_before_it() {
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use bevy::prelude::*;
+    use bevy_ensemble::{EnsemblePlugin, Lobby, LobbyMetadata, PublicLobbies, StartHosting};
+    use bevy_ensemble_webrtc::{BevyEnsembleWebrtcPlugin, IceServers, RefreshLobbyList};
+    use futures_util::{SinkExt, StreamExt};
+    use pre_metadata::{ClientMessage as Old, ServerMessage as Reply};
+    use tokio_tungstenite::tungstenite::Message as Frame;
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+    let undecodable = Arc::new(Mutex::new(Vec::new()));
+    let unread = undecodable.clone();
+    std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async move {
+                let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                let mut lobbies = Vec::new();
+                while let Some(Ok(frame)) = ws.next().await {
+                    let Frame::Binary(frame) = frame else {
+                        continue;
+                    };
+                    let reply = match decode::<Old>(&frame) {
+                        Ok(Old::Authenticate { .. }) => Reply::Welcome { player_uuid: UUID },
+                        Ok(Old::DeclareCapabilities { .. }) => Reply::ServerHello {
+                            capabilities: OLD_CAPABILITIES,
+                        },
+                        Ok(Old::ListLobbies) => Reply::LobbyList {
+                            lobbies: lobbies.clone(),
+                        },
+                        Ok(Old::CreateLobbyRequest {
+                            request,
+                            max_players,
+                        }) => {
+                            lobbies.push(LobbyInfo {
+                                lobby_id: 5,
+                                code: "ABCD".into(),
+                                host_name: "ava".into(),
+                                player_count: 1,
+                                max_players,
+                            });
+                            Reply::LobbyCreatedFor {
+                                request,
+                                lobby_id: 5,
+                                code: "ABCD".into(),
+                            }
+                        }
+                        Ok(_) => continue,
+                        Err(_) => {
+                            unread.lock().unwrap().push(frame.to_vec());
+                            continue;
+                        }
+                    };
+                    ws.send(Frame::Binary(encode(&reply).unwrap().into()))
+                        .await
+                        .unwrap();
+                }
+            });
+    });
+
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        EnsemblePlugin,
+        BevyEnsembleWebrtcPlugin {
+            server_url: url,
+            ice_servers: IceServers::none(),
+            ..default()
+        },
+    ));
+    app.world_mut()
+        .resource_mut::<LobbyMetadata>()
+        .set("map", "arena");
+    app.world_mut().write_message(StartHosting);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut settled = 0;
+    while settled < 50 {
+        assert!(Instant::now() < deadline, "never hosted and listed");
+        app.world_mut().write_message(RefreshLobbyList);
+        app.update();
+        let hosting = app
+            .world_mut()
+            .query_filtered::<(), With<Lobby>>()
+            .iter(app.world())
+            .count();
+        let listed = app.world().get_resource::<PublicLobbies>();
+        // For a while after, so that anything it would send has been sent.
+        if hosting == 1
+            && let Some(lobby) = listed.and_then(|listed| listed.0.first())
+        {
+            assert_eq!(lobby.code, "ABCD");
+            assert!(lobby.metadata.is_empty());
+            settled += 1;
+        }
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    assert!(
+        undecodable.lock().unwrap().is_empty(),
+        "sent the old server something it cannot read"
+    );
+}
+
+#[test]
+fn the_server_keeps_as_much_metadata_as_a_client_can_set() {
+    use bevy_ensemble::LobbyMetadata;
+    use bevy_ensemble_webrtc::protocol::{MAX_METADATA_BYTES, MAX_METADATA_ENTRIES};
+    assert_eq!(MAX_METADATA_ENTRIES, LobbyMetadata::MAX_ENTRIES);
+    assert_eq!(MAX_METADATA_BYTES, LobbyMetadata::MAX_BYTES);
 }

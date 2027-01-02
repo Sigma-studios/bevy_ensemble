@@ -2,7 +2,7 @@ use bevy::prelude::*;
 use bevy_ensemble::{
     AwaitingHost, EnsembleAppExt, EnsembleTransportAppExt, Host, HostLost, HostMigratable,
     HostUuid, Instant, Lobby, LobbyClient, LobbyClientPlayerUuid, LobbyJoinFailed, LobbyLeft,
-    LobbyLeftReason, LobbyParticipantOf, LobbyVisibility, LocalMultiplayerPlayerId,
+    LobbyLeftReason, LobbyMetadata, LobbyParticipantOf, LobbyVisibility, LocalMultiplayerPlayerId,
     MaxLobbyPlayers, MessageAuthority, NewHostNamed, ParticipantDeparted, PendingLobby,
     RequestLobby, SerializedLobbyPacket, decode_ensemble_packet, encode_ensemble_message,
 };
@@ -213,6 +213,8 @@ pub struct SteamLobbySummary {
     pub member_limit: Option<usize>,
     /// Its owner is one of this player's Steam friends.
     pub friend: bool,
+    /// What its host says about it ([`METADATA_LOBBY_KEY`]).
+    pub metadata: LobbyMetadata,
 }
 
 /// The public lobbies of this game, **friends' first**, then in Steam's order (nearest first).
@@ -231,8 +233,24 @@ struct PendingLobbySearch(Arc<std::sync::Mutex<Option<Vec<LobbyId>>>>);
 pub const GAME_LOBBY_KEY: &str = "bevy_ensemble_game";
 /// The lobby data key holding the host's name for listings.
 pub const HOST_NAME_LOBBY_KEY: &str = "bevy_ensemble_host_name";
+/// The lobby data key holding the host's [`LobbyMetadata`], as one JSON object: written and replaced
+/// whole, so an entry its host took away is gone.
+pub const METADATA_LOBBY_KEY: &str = "bevy_ensemble_metadata";
 /// At most this many lobbies are asked of a search.
 const LOBBY_SEARCH_RESULTS: u64 = 50;
+
+fn metadata_to_json(metadata: &LobbyMetadata) -> String {
+    let entries: std::collections::BTreeMap<&str, &str> = metadata.iter().collect();
+    serde_json::to_string(&entries).unwrap_or_default()
+}
+
+/// Nothing, for a lobby without any and for data that is not what [`metadata_to_json`] writes.
+fn metadata_from_json(json: &str) -> LobbyMetadata {
+    serde_json::from_str::<std::collections::BTreeMap<String, String>>(json)
+        .unwrap_or_default()
+        .into_iter()
+        .collect()
+}
 
 /// Order a search's lobbies for a listing: friends' first, each group in the order Steam gave.
 fn friends_first(mut lobbies: Vec<SteamLobbySummary>) -> Vec<SteamLobbySummary> {
@@ -318,6 +336,7 @@ impl Plugin for BevyEnsembleSteamPlugin {
                     search_lobbies,
                     collect_lobby_search,
                     publish_lobby_data,
+                    publish_lobby_metadata,
                     create_lobby,
                     publish_lobby_visibility,
                     join_requested_lobbies,
@@ -666,6 +685,9 @@ fn collect_lobby_search(
                 member_count: matchmaking.lobby_member_count(lobby_id),
                 member_limit: matchmaking.lobby_member_limit(lobby_id),
                 friend: owner.has_friend(FriendFlags::IMMEDIATE),
+                metadata: matchmaking
+                    .lobby_data(lobby_id, METADATA_LOBBY_KEY)
+                    .map_or_else(LobbyMetadata::default, |json| metadata_from_json(&json)),
             }
         })
         .collect();
@@ -693,6 +715,32 @@ fn publish_lobby_data(steam_client: Res<Client>, game: Res<SteamGame>, hosted: N
         let matchmaking = steam_client.matchmaking();
         matchmaking.set_lobby_data(lobby.0, GAME_LOBBY_KEY, &game.0);
         matchmaking.set_lobby_data(lobby.0, HOST_NAME_LOBBY_KEY, &steam_client.friends().name());
+    }
+}
+
+/// Carry this peer's [`LobbyMetadata`] to the lobby it hosts, when it starts hosting it and whenever
+/// it changes.
+fn publish_lobby_metadata(
+    steam_client: Res<Client>,
+    metadata: Res<LobbyMetadata>,
+    newly_hosted: NewlyHosted,
+    hosted: Query<&LobbySteamId, (With<Host>, With<Lobby>)>,
+) {
+    if !metadata.is_changed() && newly_hosted.is_empty() {
+        return;
+    }
+    let matchmaking = steam_client.matchmaking();
+    let json = metadata_to_json(&metadata);
+    for lobby in hosted.iter() {
+        // A game may write the resource every frame; Steam is told only of a change.
+        if matchmaking
+            .lobby_data(lobby.0, METADATA_LOBBY_KEY)
+            .as_deref()
+            != Some(json.as_str())
+            && !matchmaking.set_lobby_data(lobby.0, METADATA_LOBBY_KEY, &json)
+        {
+            warn!("Steam refused the metadata of lobby {:?}", lobby.0);
+        }
     }
 }
 
@@ -1571,6 +1619,7 @@ mod tests {
             member_count: 1,
             member_limit: Some(16),
             friend,
+            metadata: LobbyMetadata::default(),
         }
     }
 
@@ -1584,6 +1633,20 @@ mod tests {
         ]);
         let order: Vec<u64> = listed.iter().map(|l| l.lobby_id.raw()).collect();
         assert_eq!(order, [2, 4, 1, 3]);
+    }
+
+    #[test]
+    fn metadata_survives_steams_lobby_data() {
+        let metadata: LobbyMetadata = [("map", "l'arène \"2\""), ("mode", "4v4")]
+            .into_iter()
+            .collect();
+        let json = metadata_to_json(&metadata);
+        assert_eq!(metadata_from_json(&json), metadata);
+        // Steam takes up to 8192 bytes, and a full one of the worst characters is under it.
+        let worst = [("k", "\u{1}".repeat(LobbyMetadata::MAX_BYTES - 1))];
+        assert!(metadata_to_json(&worst.into_iter().collect()).len() < 8192);
+        assert!(metadata_from_json("").is_empty());
+        assert!(metadata_from_json("[1]").is_empty());
     }
 
     #[test]

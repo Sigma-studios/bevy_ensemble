@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
 use bevy_ensemble::{
-    EnsemblePlugin, LeaveLobby, Lobby, LobbyVisibility, PendingLobby, PublicLobbies,
+    EnsemblePlugin, LeaveLobby, Lobby, LobbyMetadata, LobbyVisibility, PendingLobby, PublicLobbies,
     SetLobbyVisibility, StartHosting,
 };
 use bevy_ensemble_webrtc::server::test_support::SignallingServer;
@@ -308,4 +308,36 @@ fn a_host_can_make_its_lobby_private_and_public_again() {
         "the lobby was never listed again"
     );
     assert_eq!(visibility(&mut apps[0]), Some(LobbyVisibility::Public));
+}
+
+/// What a host says about its lobby, before and while it hosts, is in everybody's list.
+#[test]
+fn the_listing_carries_what_a_host_says_about_its_lobby() {
+    let server = SignallingServer::start();
+    let mut apps = vec![app(&server, "ava"), app(&server, "bo")];
+    let say = |apps: &mut Vec<App>, key: &str, value: &str| {
+        assert!(
+            apps[0]
+                .world_mut()
+                .resource_mut::<LobbyMetadata>()
+                .set(key, value)
+        );
+    };
+    let reads = |apps: &mut Vec<App>, expected: &[(&str, &str)]| {
+        run_until(apps, SETTLE, |apps| {
+            apps[1].world_mut().write_message(RefreshLobbyList);
+            apps[1]
+                .world()
+                .get_resource::<PublicLobbies>()
+                .and_then(|lobbies| lobbies.0.first())
+                .is_some_and(|lobby| lobby.metadata.iter().eq(expected.iter().copied()))
+        })
+    };
+    say(&mut apps, "map", "arena");
+    host(&mut apps, 0);
+    assert!(reads(&mut apps, &[("map", "arena")]));
+
+    say(&mut apps, "map", "");
+    say(&mut apps, "status", "match");
+    assert!(reads(&mut apps, &[("status", "match")]));
 }

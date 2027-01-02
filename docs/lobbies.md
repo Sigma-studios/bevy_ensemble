@@ -92,6 +92,25 @@ have. An unlisted lobby is only asked for once the server's hello has said wheth
 which on a working connection is long before anybody presses Host. A lobby that changes host keeps
 its visibility, and the new host can switch it.
 
+## What a Lobby Says in the List
+
+`LobbyMetadata` is a resource of a few short `key → value` texts about the lobby this peer hosts: its
+map, its mode, whether the match has started. Set it whenever it changes; the backend carries it to
+the platform, and it comes back as `PublicLobbyInfo::metadata` in everybody's `PublicLobbies`.
+
+```rust,ignore
+fn say_the_map(map: Res<CurrentMap>, mut metadata: ResMut<LobbyMetadata>) {
+    metadata.set("map", &map.name); // an empty value takes the key away
+}
+```
+
+- At most 16 entries and 1024 bytes of keys and values together.
+- It is the resource of the peer that hosts. A member promoted to host says its own in place of the
+  old host's, so a game that knows the map on every peer sets it on every peer.
+- WebRTC sends a change at most once a second, and needs a signalling server that has lobby
+  metadata (see `deploying.md`); on an older one the lobby is listed without. Steam keeps it in the
+  lobby's data. Loopback has no list.
+
 ## Joining a Lobby
 
 Joining is **backend-specific** because different platforms discover and join lobbies differently.

@@ -1148,6 +1148,7 @@ dependencies = [
  "bevy_ensemble",
  "bevy_immediate",
  "serde",
+ "serde_json",
  "steamworks-sys",
 ]
 

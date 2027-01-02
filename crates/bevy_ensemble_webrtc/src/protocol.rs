@@ -120,6 +120,18 @@ pub enum ClientMessage {
     /// Ignored from a connection that hosts no lobby. `request` is only there so a frame refused
     /// for being over the rate limit can be named in the refusal and sent again.
     SetLobbyListed { request: RequestId, listed: bool },
+    /// What the lobby this connection hosts says about itself in the list, in place of all it said
+    /// before. Listed to whoever declared [`CAPABILITY_LOBBY_METADATA`], in
+    /// [`ServerMessage::LobbyListWithMetadata`].
+    ///
+    /// Ignored from a connection that hosts no lobby, and entries past [`MAX_METADATA_ENTRIES`] or
+    /// [`MAX_METADATA_BYTES`] are dropped. `request` is there as in
+    /// [`SetLobbyListed`](ClientMessage::SetLobbyListed). Sent only to a server that announced the
+    /// capability: an older one cannot decode it.
+    SetLobbyMetadata {
+        request: RequestId,
+        metadata: Vec<(String, String)>,
+    },
 }
 
 /// A client-chosen number that ties a server's answer to the request it answers.
@@ -232,10 +244,26 @@ pub const CAPABILITY_TYPED_REQUESTS: u64 = 1 << 1;
 /// both always did, and still joins an unlisted one by its code.
 pub const CAPABILITY_LOBBY_VISIBILITY: u64 = 1 << 2;
 
+/// What a host says about its lobby in the list: [`ClientMessage::SetLobbyMetadata`] and
+/// [`ServerMessage::LobbyListWithMetadata`].
+///
+/// A client sends the first only to a server whose [`ServerMessage::ServerHello`] offered this bit;
+/// a server answers [`ClientMessage::ListLobbies`] with the second only to a client that declared
+/// it, and with [`ServerMessage::LobbyList`] to any other.
+pub const CAPABILITY_LOBBY_METADATA: u64 = 1 << 3;
+
+/// The most a lobby's metadata holds on the server: `bevy_ensemble::LobbyMetadata`'s limits, which
+/// a server built without the client does not see.
+pub const MAX_METADATA_ENTRIES: usize = 16;
+/// See [`MAX_METADATA_ENTRIES`]. Keys and values together.
+pub const MAX_METADATA_BYTES: usize = 1024;
+
 /// Every capability this build of the protocol has, as a client declares it and a server
 /// announces it.
-pub const CAPABILITIES: u64 =
-    CAPABILITY_HOST_MIGRATION | CAPABILITY_TYPED_REQUESTS | CAPABILITY_LOBBY_VISIBILITY;
+pub const CAPABILITIES: u64 = CAPABILITY_HOST_MIGRATION
+    | CAPABILITY_TYPED_REQUESTS
+    | CAPABILITY_LOBBY_VISIBILITY
+    | CAPABILITY_LOBBY_METADATA;
 
 /// Messages sent from the signaling server to a client.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -331,6 +359,19 @@ pub enum ServerMessage {
     /// after the lobby is created, to a joiner right after it joins, and to every member whenever
     /// the host changes it with [`ClientMessage::SetLobbyListed`].
     LobbyListed { lobby_id: u64, listed: bool },
+    /// Response to `ListLobbies` from a connection that declared [`CAPABILITY_LOBBY_METADATA`], in
+    /// place of [`LobbyList`](ServerMessage::LobbyList).
+    LobbyListWithMetadata { lobbies: Vec<ListedLobby> },
+}
+
+/// A lobby in a listing, and what its host says about it.
+///
+/// **Frozen**, like [`LobbyInfo`]: these sit in a `Vec`, where a field added to one misreads every
+/// one after it. More about a lobby goes in the metadata, or in a new message.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ListedLobby {
+    pub info: LobbyInfo,
+    pub metadata: Vec<(String, String)>,
 }
 
 /// Summary information about a lobby, returned in lobby listings.

@@ -5,7 +5,7 @@ use bevy::prelude::*;
 use bevy_ensemble::{
     AwaitingHost, AwaitingSeat, HeldSeat, Host, HostLossCause, HostLost, HostMigratable, HostUuid,
     LivenessGrace, Lobby, LobbyClient, LobbyClientPlayerUuid, LobbyJoinFailed, LobbyLeft,
-    LobbyLeftReason, LobbyParticipant, LobbyParticipantOf, LobbyVisibility,
+    LobbyLeftReason, LobbyMetadata, LobbyParticipant, LobbyParticipantOf, LobbyVisibility,
     LocalMultiplayerPlayerId, MaxLobbyPlayers, NewHostNamed, ParticipantDeparted, PeerRoute,
     PendingLobby, PublicLobbies, PublicLobbyInfo, Reconnectable, RemoveLobbyParticipant,
     RequestLobby, SeatLinkLost, SerializedLobbyPacket, decode_ensemble_packet,
@@ -19,7 +19,7 @@ use crate::protocol::{ClientMessage, SignallingError, normalize_lobby_code};
 use crate::{
     JoinWebrtcLobby, JoinWebrtcLobbyByCode, LobbyClientWebrtcUuid, LobbyHostUuid, LobbyRequest,
     LobbyWebrtcCode, LobbyWebrtcId, PendingWebrtcLobbyClient, RefreshLobbyList, ServerListing,
-    SignallingDisplayName, SignallingRefused,
+    ServerMetadata, SignallingDisplayName, SignallingRefused,
 };
 
 /// What a player is told when the signalling server cannot be asked for a lobby at all.
@@ -595,11 +595,12 @@ pub(crate) fn apply_lobby_events(
                     lobbies
                         .iter()
                         .map(|l| PublicLobbyInfo {
-                            lobby_id: l.lobby_id,
-                            code: l.code.clone(),
-                            host_name: l.host_name.clone(),
-                            player_count: l.player_count,
-                            max_players: l.max_players,
+                            lobby_id: l.info.lobby_id,
+                            code: l.info.code.clone(),
+                            host_name: l.info.host_name.clone(),
+                            player_count: l.info.player_count,
+                            max_players: l.info.max_players,
+                            metadata: l.metadata.iter().cloned().collect(),
                         })
                         .collect(),
                 ));
@@ -743,6 +744,50 @@ pub(crate) fn publish_lobby_visibility(
     }
 }
 
+/// The least time between two [`ClientMessage::SetLobbyMetadata`]: a listing is looked at every few
+/// seconds at most, and the connection's message budget is shared with everything else.
+const METADATA_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Tell the signalling server what the hosted lobby says about itself: once when this peer starts
+/// hosting it, and then when it changes. A server without the capability is told nothing, and lists
+/// the lobby without.
+///
+/// Told even when there is nothing to say, because a lobby taken over still has what the host
+/// before said.
+pub(crate) fn publish_lobby_metadata(
+    mut commands: Commands,
+    mut lobby_conn: ResMut<LobbyConnection>,
+    metadata: Res<LobbyMetadata>,
+    hosted: Query<(Entity, Option<&ServerMetadata>), (With<Host>, With<Lobby>)>,
+) {
+    let Ok((entity, server)) = hosted.single() else {
+        return;
+    };
+    if !lobby_conn.lists_metadata()
+        || server.is_some_and(|server| {
+            server.told == *metadata || server.at.elapsed() < METADATA_INTERVAL
+        })
+    {
+        return;
+    }
+    // One refused for its rate and waiting to be sent again is out of date, and would land after
+    // this one.
+    lobby_conn.unanswered.retain(|_, unanswered| {
+        !matches!(unanswered.message, ClientMessage::SetLobbyMetadata { .. })
+    });
+    lobby_conn.send_request(|request| ClientMessage::SetLobbyMetadata {
+        request,
+        metadata: metadata
+            .iter()
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+            .collect(),
+    });
+    commands.entity(entity).try_insert(ServerMetadata {
+        told: metadata.clone(),
+        at: bevy_ensemble::Instant::now(),
+    });
+}
+
 /// Fail every lobby waiting on a request to a server that cannot read it, and every one asked
 /// for afterwards, rather than at its timeout.
 ///
@@ -876,6 +921,7 @@ pub(crate) fn resend_rate_limited_requests(mut lobby_conn: ResMut<LobbyConnectio
                 ClientMessage::Signals { .. }
                     | ClientMessage::CancelRequest { .. }
                     | ClientMessage::SetLobbyListed { .. }
+                    | ClientMessage::SetLobbyMetadata { .. }
             )
             || now.duration_since(unanswered.sent_at) < SIGNALS_KEPT_FOR
     });
@@ -2115,11 +2161,12 @@ mod visibility_tests {
     use bevy_ensemble::{Host, Lobby, LobbyVisibility, PendingLobby, RequestLobby};
     use tokio::sync::mpsc;
 
-    use super::{create_lobby, publish_lobby_visibility};
+    use super::{create_lobby, publish_lobby_metadata, publish_lobby_visibility};
     use crate::ServerListing;
     use crate::connection::LobbyConnection;
     use crate::protocol::{
-        CAPABILITIES, CAPABILITY_HOST_MIGRATION, CAPABILITY_TYPED_REQUESTS, ClientMessage,
+        CAPABILITIES, CAPABILITY_HOST_MIGRATION, CAPABILITY_LOBBY_METADATA,
+        CAPABILITY_TYPED_REQUESTS, ClientMessage,
     };
 
     /// A server from before lobby visibility: it says hello, without the bit.
@@ -2132,7 +2179,8 @@ mod visibility_tests {
         let (_event_tx, event_rx) = mpsc::unbounded_channel();
         let (_signal_tx, signal_rx) = mpsc::unbounded_channel();
         let mut app = App::new();
-        app.init_resource::<bevy_ensemble::MaxLobbyPlayers>();
+        app.init_resource::<bevy_ensemble::MaxLobbyPlayers>()
+            .init_resource::<bevy_ensemble::LobbyMetadata>();
         app.insert_resource(LobbyConnection {
             command_tx,
             event_rx: std::sync::Mutex::new(event_rx),
@@ -2167,6 +2215,33 @@ mod visibility_tests {
         app.world_mut()
             .spawn((PendingLobby, RequestLobby, Host, visibility))
             .id()
+    }
+
+    /// Metadata goes to a server that said it lists it, whole, and never to one that did not.
+    #[test]
+    fn metadata_is_told_to_a_server_that_lists_it_and_to_no_other() {
+        for (server, told) in [
+            (None, 0),
+            (Some(CAPABILITIES & !CAPABILITY_LOBBY_METADATA), 0),
+            (Some(CAPABILITIES), 1),
+        ] {
+            let (mut app, mut rx) = app(server);
+            app.add_systems(Update, publish_lobby_metadata);
+            hosted(&mut app, LobbyVisibility::Public, true);
+            app.world_mut()
+                .resource_mut::<bevy_ensemble::LobbyMetadata>()
+                .set("map", "arena");
+            app.update();
+            app.update();
+            let sent = sent(&mut rx);
+            assert_eq!(sent.len(), told, "{server:?}: {sent:?}");
+            for message in sent {
+                let ClientMessage::SetLobbyMetadata { metadata, .. } = message else {
+                    panic!("{message:?}");
+                };
+                assert_eq!(metadata, [("map".into(), "arena".into())]);
+            }
+        }
     }
 
     #[test]

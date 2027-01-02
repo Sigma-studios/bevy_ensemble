@@ -93,6 +93,7 @@ pub mod diagnostics;
 pub mod handshake;
 mod link_report;
 mod messages;
+mod metadata;
 mod migration;
 #[cfg(feature = "netdebug")]
 mod netdebug;
@@ -122,6 +123,7 @@ pub use components::*;
 pub use handshake::{HandshakeVerified, ProtocolHandshake};
 pub use link_report::{LinkEntry, ParticipantLink, ParticipantLinks};
 pub use messages::*;
+pub use metadata::LobbyMetadata;
 pub use migration::{
     AwaitingHost, AwaitingSeat, HeldSeat, HostChanged, HostLossCause, HostLost, HostMigratable,
     HostMigrationTimeouts, LobbyClosed, NewHostNamed, ParticipantDeparted, Reconnectable,
@@ -209,6 +211,7 @@ impl Plugin for EnsemblePlugin {
             .init_resource::<ping::HeardFrom>()
             .init_resource::<outbound::OutboundBatches>()
             .init_resource::<MaxLobbyPlayers>()
+            .init_resource::<LobbyMetadata>()
             .add_message::<StartHosting>()
             .add_message::<systems::LobbyStateUpdate>()
             // Roster changes are the host's to make: a client accepts them only from its host.

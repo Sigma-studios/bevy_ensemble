@@ -4,6 +4,15 @@ One section per phase of the netcode overhaul, in the order they landed. Each na
 what to change in a consumer, and why. Both peers of a session must be built from the same
 commit; the join handshake enforces it from phase E2 onward.
 
+## Lobbies say more in the list
+
+`LobbyMetadata` is a resource of short texts about the hosted lobby, listed to everybody: see *What a
+Lobby Says in the List* in `lobbies.md`. A game that hid such a thing in its host name can stop. On
+WebRTC, deploy the server first; an older server or client loses nothing it had.
+
+- **Breaking** for code that builds one by hand (a test): `PublicLobbyInfo` has a new field,
+  `metadata`, and a `Default` to fill it with (`..default()`). `SteamLobbySummary` has it too.
+
 ## The Steam plugin starts without Steam
 
 Steam only, and **breaking** for a game that caught the panic. `BevyEnsembleSteamPlugin` panicked

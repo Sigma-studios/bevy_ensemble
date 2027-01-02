@@ -9,8 +9,8 @@ use tracing::{error, info, warn};
 use uuid::Uuid;
 
 use crate::protocol::{
-    CAPABILITIES, CAPABILITY_TYPED_REQUESTS, ClientMessage, MAX_GAME_LEN, RequestId, ServerMessage,
-    SignallingError, decode, encode,
+    CAPABILITIES, CAPABILITY_LOBBY_METADATA, CAPABILITY_TYPED_REQUESTS, ClientMessage,
+    MAX_GAME_LEN, RequestId, ServerMessage, SignallingError, decode, encode,
 };
 
 use super::lobby;
@@ -129,6 +129,7 @@ fn request_of(message: &ClientMessage) -> Option<RequestId> {
         ClientMessage::CreateLobbyRequest { request, .. }
         | ClientMessage::CreateLobbyWithVisibility { request, .. }
         | ClientMessage::SetLobbyListed { request, .. }
+        | ClientMessage::SetLobbyMetadata { request, .. }
         | ClientMessage::JoinLobbyRequest { request, .. }
         | ClientMessage::JoinLobbyByCodeRequest { request, .. }
         | ClientMessage::CancelRequest { request }
@@ -385,6 +386,14 @@ pub async fn handle_socket(socket: WebSocket, state: Arc<ServerState>) {
                 lobby::set_lobby_listed(&state, uuid, listed);
             }
 
+            ClientMessage::SetLobbyMetadata { request, metadata } => {
+                let Some(uuid) = player_uuid else {
+                    refuse(Some(request), SignallingError::NotAuthenticated);
+                    continue;
+                };
+                lobby::set_lobby_metadata(&state, uuid, metadata);
+            }
+
             // A join by id is not charged as a lobby operation: an id is a random u64, so there
             // is nothing to guess at, and it only ever comes from a listing.
             ClientMessage::JoinLobby { lobby_id } => {
@@ -476,7 +485,11 @@ pub async fn handle_socket(socket: WebSocket, state: Arc<ServerState>) {
                     refuse(None, SignallingError::NotAuthenticated);
                     continue;
                 }
-                let response = lobby::list_lobbies(&state, &game);
+                let response = lobby::list_lobbies(
+                    &state,
+                    &game,
+                    capabilities & CAPABILITY_LOBBY_METADATA != 0,
+                );
                 let _ = tx.send(response);
             }
 

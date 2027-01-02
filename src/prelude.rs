@@ -30,6 +30,7 @@ pub use crate::{
     LobbyClient,
     LobbyJoinFailed,
     LobbyMessage,
+    LobbyMetadata,
     // Participant components
     LobbyParticipant,
     LobbyParticipantOf,

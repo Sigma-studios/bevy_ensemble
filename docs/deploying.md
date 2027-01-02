@@ -168,6 +168,21 @@ unless its host asked otherwise, and only a host that declared the bit can ask:
 server's private lobby is told nothing it cannot decode. Deploy the server first, as before: until
 it is, a new client's private lobbies are listed.
 
+### Lobby metadata
+
+`CAPABILITY_LOBBY_METADATA` is the fourth. What a host says about its lobby is listed to whoever can
+read it:
+
+| Server | Host's build | A player's build | The list shows… |
+|---|---|---|---|
+| new | declares | declares | the lobby and its metadata |
+| new | declares | old | the lobby, as before |
+| new | old | any | the lobby, as before |
+| old | any | any | the lobby, as before |
+
+A client that declared the bit gets `LobbyListWithMetadata` in place of `LobbyList`, and sends
+`SetLobbyMetadata` only to a server whose hello offered it.
+
 ## Silent connections
 
 A connection can go quiet two ways, and the server treats them differently. The limits are fields

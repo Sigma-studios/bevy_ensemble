@@ -6,8 +6,9 @@
 use std::time::Duration;
 
 use bevy_ensemble_webrtc::protocol::{
-    CAPABILITIES, CAPABILITY_HOST_MIGRATION, CAPABILITY_LOBBY_VISIBILITY,
-    CAPABILITY_TYPED_REQUESTS, ClientMessage, ServerMessage, SignallingError, decode, encode,
+    CAPABILITIES, CAPABILITY_HOST_MIGRATION, CAPABILITY_LOBBY_METADATA,
+    CAPABILITY_LOBBY_VISIBILITY, CAPABILITY_TYPED_REQUESTS, ClientMessage, ServerMessage,
+    SignallingError, decode, encode,
 };
 use bevy_ensemble_webrtc::server::test_support::SignallingServer;
 use bevy_ensemble_webrtc::server::{Limits, MAX_PLAYERS};
@@ -1229,7 +1230,7 @@ async fn a_cancel_takes_back_only_the_lobby_its_own_request_made() {
     // The leaving player is told nothing about an empty lobby; a list round trip orders it.
     assert!(matches!(
         list_lobbies(&mut ws).await,
-        ServerMessage::LobbyList { .. }
+        ServerMessage::LobbyListWithMetadata { .. }
     ));
     assert_eq!(in_lobby(), None, "the cancel left lobby {first}");
 
@@ -1238,7 +1239,7 @@ async fn a_cancel_takes_back_only_the_lobby_its_own_request_made() {
     send(&mut ws, &ClientMessage::CancelRequest { request: 1 }).await;
     assert!(matches!(
         list_lobbies(&mut ws).await,
-        ServerMessage::LobbyList { .. }
+        ServerMessage::LobbyListWithMetadata { .. }
     ));
     assert_eq!(
         in_lobby(),
@@ -1304,7 +1305,7 @@ async fn signalling_is_paid_from_its_own_budget() {
     assert!(
         matches!(
             list_lobbies(&mut host).await,
-            ServerMessage::LobbyList { .. }
+            ServerMessage::LobbyListWithMetadata { .. }
         ),
         "signalling was charged to the general budget"
     );
@@ -1528,4 +1529,105 @@ async fn an_unlisted_lobby_stays_unlisted_through_a_host_change() {
     .await;
     expect_listed(&mut member, lobby_id, true).await;
     assert_eq!(listed_codes(&mut browser).await, vec![code]);
+}
+
+/// Two games on one server, one built before lobby metadata: the old one lists and joins the new
+/// one's lobby as it always did, and its own lobby is listed to the new one with nothing said.
+#[tokio::test]
+async fn an_old_client_and_a_host_with_metadata_share_a_server() {
+    let server = SignallingServer::start();
+    let (mut new, _) = player(&server, "new").await;
+    send(
+        &mut new,
+        &ClientMessage::DeclareCapabilities {
+            capabilities: CAPABILITIES,
+        },
+    )
+    .await;
+    assert!(matches!(
+        recv(&mut new).await,
+        ServerMessage::ServerHello { capabilities } if capabilities & CAPABILITY_LOBBY_METADATA != 0
+    ));
+    send(
+        &mut new,
+        &ClientMessage::CreateLobbyRequest {
+            request: 1,
+            max_players: 8,
+        },
+    )
+    .await;
+    let code = drain(&mut new)
+        .await
+        .into_iter()
+        .find_map(|message| match message {
+            ServerMessage::LobbyCreatedFor { code, .. } => Some(code),
+            _ => None,
+        })
+        .expect("the lobby");
+    let mut metadata = vec![("map".to_owned(), "arena".to_owned())];
+    // Whatever a client sends, the server keeps no more than the limits.
+    metadata.extend((0..40).map(|i| (format!("key{i}"), "x".repeat(200))));
+    send(
+        &mut new,
+        &ClientMessage::SetLobbyMetadata {
+            request: 2,
+            metadata,
+        },
+    )
+    .await;
+
+    // Everything but the newest bit, and no capabilities at all.
+    for capabilities in [Some(CAPABILITIES & !CAPABILITY_LOBBY_METADATA), None] {
+        let (mut old, _) = player(&server, "old").await;
+        if let Some(capabilities) = capabilities {
+            send(
+                &mut old,
+                &ClientMessage::DeclareCapabilities { capabilities },
+            )
+            .await;
+            drain(&mut old).await;
+        }
+        match list_lobbies(&mut old).await {
+            ServerMessage::LobbyList { lobbies } => assert_eq!(lobbies[0].code, code),
+            other => panic!("an old client was listed {other:?}"),
+        }
+        // A member cannot speak for the lobby.
+        assert!(matches!(
+            join_by_code(&mut old, &code).await,
+            ServerMessage::LobbyJoined { .. }
+        ));
+        send(
+            &mut old,
+            &ClientMessage::SetLobbyMetadata {
+                request: 3,
+                metadata: Vec::new(),
+            },
+        )
+        .await;
+        send(&mut old, &ClientMessage::LeaveLobby).await;
+        create_lobby_after_leaving(&mut old).await;
+        drain(&mut new).await;
+        let ServerMessage::LobbyListWithMetadata { lobbies } = list_lobbies(&mut new).await else {
+            panic!("a client that declared metadata was listed without");
+        };
+        let said = |host: &str| {
+            let lobby = lobbies.iter().find(|lobby| lobby.info.host_name == host);
+            lobby.expect("listed").metadata.clone()
+        };
+        assert_eq!(said("new")[0], ("map".into(), "arena".into()));
+        let bytes: usize = said("new").iter().map(|(k, v)| k.len() + v.len()).sum();
+        assert!(bytes <= 1024, "{bytes} bytes kept");
+        assert!(said("old").is_empty());
+    }
+}
+
+/// Host a lobby of one's own, past what the server still says about the one just left.
+async fn create_lobby_after_leaving(ws: &mut Ws) {
+    send(ws, &ClientMessage::CreateLobby { max_players: 4 }).await;
+    assert!(
+        drain(ws)
+            .await
+            .iter()
+            .any(|message| matches!(message, ServerMessage::LobbyCreated { .. }))
+    );
 }

@@ -59,7 +59,7 @@ pub(crate) enum LobbyEvent {
         player_uuid: u128,
     },
     LobbyList {
-        lobbies: Vec<crate::protocol::LobbyInfo>,
+        lobbies: Vec<crate::protocol::ListedLobby>,
     },
     Disconnected {
         reason: String,
@@ -182,6 +182,14 @@ impl LobbyConnection {
         unanswered.retry_at =
             Some(bevy_ensemble::Instant::now() + crate::systems::RATE_LIMITED_RETRY_DELAY);
         true
+    }
+
+    /// Whether this server lists what a host says about its lobby
+    /// ([`CAPABILITY_LOBBY_METADATA`](crate::protocol::CAPABILITY_LOBBY_METADATA)).
+    pub(crate) fn lists_metadata(&self) -> bool {
+        self.server_capabilities.is_some_and(|capabilities| {
+            capabilities & crate::protocol::CAPABILITY_LOBBY_METADATA != 0
+        })
     }
 
     /// Whether this server can keep a lobby out of its listing
@@ -371,6 +379,16 @@ pub(crate) fn dispatch_server_message(
             if !knowledge.hello {
                 outdated(knowledge);
             }
+            let lobbies = lobbies
+                .into_iter()
+                .map(|info| crate::protocol::ListedLobby {
+                    info,
+                    metadata: Vec::new(),
+                })
+                .collect();
+            let _ = lobby_event_tx.send(LobbyEvent::LobbyList { lobbies });
+        }
+        ServerMessage::LobbyListWithMetadata { lobbies } => {
             let _ = lobby_event_tx.send(LobbyEvent::LobbyList { lobbies });
         }
         ServerMessage::Disconnected { reason } => {

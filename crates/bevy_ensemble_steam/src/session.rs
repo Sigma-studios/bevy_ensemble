@@ -63,6 +63,7 @@ pub(crate) fn publish_public_lobbies(
             max_players: lobby
                 .member_limit
                 .map_or(steam_lobby_size(*max_lobby_players), |limit| limit as u32),
+            metadata: lobby.metadata.clone(),
         })
         .collect();
 }

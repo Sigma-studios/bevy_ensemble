@@ -137,6 +137,9 @@ pub struct LobbyState {
     /// joined only by its code. True unless the host asked otherwise, which is all a host older
     /// than [`CAPABILITY_LOBBY_VISIBILITY`](crate::protocol::CAPABILITY_LOBBY_VISIBILITY) can do.
     pub listed: bool,
+    /// What its host says about it, shown to whoever can read it. See
+    /// [`ClientMessage::SetLobbyMetadata`](crate::protocol::ClientMessage::SetLobbyMetadata).
+    pub metadata: Vec<(String, String)>,
 }
 
 pub struct ConnectionHandle {
