@@ -125,7 +125,7 @@ pub struct LobbyConnection {
     /// Requests sent on this connection that could still be refused for being over a rate limit,
     /// and so sent again. See [`LobbyConnection::send_request`].
     pub(crate) unanswered: bevy::platform::collections::HashMap<RequestId, Unanswered>,
-    /// When this connection next tells the server it is still here, on `Time::elapsed`. Zero,
+    /// When this connection next tells the server it is still here, on `Time<Real>`. Zero,
     /// which is at once, for a new connection.
     pub(crate) next_keep_alive_at: std::time::Duration,
 }

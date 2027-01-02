@@ -4,6 +4,12 @@ One section per phase of the netcode overhaul, in the order they landed. Each na
 what to change in a consumer, and why. Both peers of a session must be built from the same
 commit; the join handshake enforces it from phase E2 onward.
 
+## Keep-alives run on the real clock
+
+WebRTC only; nothing to change. A client told the signalling server it was there on `Time`, which a
+pause stops and a slow frame rate stretches, so a paused host was unlisted after a minute and closed
+after five. It is `Time<Real>` now.
+
 ## F3 is a diagnostics panel, and takes the game's look
 
 The network overlay is now a panel with graphs of the frame time and the ping, alerts in words, and

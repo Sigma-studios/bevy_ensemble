@@ -183,8 +183,8 @@ of `Limits` (`ServerState::with_limits`); a deployment gets the defaults.
 The client sends `KeepAlive` every 20 s, but from its frame loop, which a hidden browser tab or a
 minimised window freezes. Browsers and tungstenite answer Pings below the application, so a frozen
 client keeps its connection — and its lobby — for up to five minutes instead of one, unlisted
-after the first. A hidden tab updating about once a second still sends a `KeepAlive` every ~80 s
-and keeps it indefinitely. A dead peer is still closed at 60 s. Pings and Pongs are not charged to
+after the first. It is timed on the real clock, so a game that is paused, slowed, or in a hidden tab
+updating about once a second still sends one every 20 s, and stays listed. A dead peer is still closed at 60 s. Pings and Pongs are not charged to
 the rate limiter. `ping_after` not shorter than `idle_timeout` turns the Ping off, which is the
 old behaviour.
 

@@ -1734,7 +1734,10 @@ pub(crate) fn read_peer_messages(world: &mut World) {
 ///
 /// The schedule is the connection's own (`LobbyConnection::next_keep_alive_at`), so a rebuilt
 /// connection starts on its own clock rather than on whatever the last one had left.
-pub(crate) fn send_keep_alives(mut lobby_conn: ResMut<LobbyConnection>, time: Res<Time>) {
+///
+/// On the real clock: `Time` stops in a paused game and is capped per frame in a slow or hidden
+/// one, and the server counts its silence either way.
+pub(crate) fn send_keep_alives(mut lobby_conn: ResMut<LobbyConnection>, time: Res<Time<Real>>) {
     if lobby_conn.local_player_uuid.is_none() || lobby_conn.signalling_lost {
         return;
     }
@@ -2061,6 +2064,52 @@ mod deferred_signal_tests {
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod keep_alive_tests {
+    use std::time::Duration;
+
+    use bevy::prelude::*;
+    use bevy::time::{TimePlugin, TimeUpdateStrategy};
+
+    use super::{KEEP_ALIVE_INTERVAL, send_keep_alives, visibility_tests};
+    use crate::connection::LobbyConnection;
+    use crate::protocol::ClientMessage;
+
+    /// Keep-alives sent over ten intervals of real time, in frames of `frame`.
+    fn sent_by(frame: Duration, pause: bool) -> usize {
+        let (mut app, mut rx) = visibility_tests::app(None);
+        app.add_plugins(TimePlugin)
+            .insert_resource(TimeUpdateStrategy::ManualDuration(frame))
+            .add_systems(Update, send_keep_alives);
+        app.world_mut()
+            .resource_mut::<LobbyConnection>()
+            .local_player_uuid = Some(1);
+        if pause {
+            app.world_mut().resource_mut::<Time<Virtual>>().pause();
+        }
+        for _ in 0..(10 * KEEP_ALIVE_INTERVAL).as_millis() / frame.as_millis() {
+            app.update();
+        }
+        visibility_tests::sent(&mut rx)
+            .iter()
+            .filter(|message| matches!(message, ClientMessage::KeepAlive))
+            .count()
+    }
+
+    #[test]
+    fn a_hidden_slow_or_paused_game_still_says_it_is_here() {
+        assert!(sent_by(Duration::from_millis(100), false) >= 10);
+        assert!(
+            sent_by(Duration::from_millis(100), true) >= 10,
+            "a paused game went quiet"
+        );
+        assert!(
+            sent_by(Duration::from_secs(1), false) >= 10,
+            "a hidden tab, a frame a second, went quiet"
+        );
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod visibility_tests {
     use bevy::prelude::*;
     use bevy_ensemble::{Host, Lobby, LobbyVisibility, PendingLobby, RequestLobby};
@@ -2076,7 +2125,9 @@ mod visibility_tests {
     /// A server from before lobby visibility: it says hello, without the bit.
     const OLD_SERVER: u64 = CAPABILITY_HOST_MIGRATION | CAPABILITY_TYPED_REQUESTS;
 
-    fn app(server_capabilities: Option<u64>) -> (App, mpsc::UnboundedReceiver<ClientMessage>) {
+    pub(super) fn app(
+        server_capabilities: Option<u64>,
+    ) -> (App, mpsc::UnboundedReceiver<ClientMessage>) {
         let (command_tx, command_rx) = mpsc::unbounded_channel();
         let (_event_tx, event_rx) = mpsc::unbounded_channel();
         let (_signal_tx, signal_rx) = mpsc::unbounded_channel();
@@ -2108,7 +2159,7 @@ mod visibility_tests {
         (app, command_rx)
     }
 
-    fn sent(rx: &mut mpsc::UnboundedReceiver<ClientMessage>) -> Vec<ClientMessage> {
+    pub(super) fn sent(rx: &mut mpsc::UnboundedReceiver<ClientMessage>) -> Vec<ClientMessage> {
         std::iter::from_fn(|| rx.try_recv().ok()).collect()
     }
 
