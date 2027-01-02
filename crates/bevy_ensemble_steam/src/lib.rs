@@ -234,6 +234,16 @@ pub(crate) fn close_session(user: SteamId) -> bool {
 #[derive(Message, Clone, Copy, Debug)]
 pub struct JoinSteamLobby(pub LobbyId);
 
+/// On a client's pending lobby, the Steam lobby it asked to join: what tells the answer to this
+/// join from the answer to one given up on before it.
+#[derive(Component, Clone, Copy, Debug)]
+struct JoiningSteamLobby(LobbyId);
+
+/// An invite the player accepted in Steam, until [`follow_invite`] has joined it. The last one
+/// accepted counts.
+#[derive(Resource, Clone, Copy, Debug, Default)]
+struct AcceptedInvite(Option<LobbyId>);
+
 #[derive(Component)]
 struct PendingSteamLobbyClient;
 
@@ -267,6 +277,7 @@ impl Plugin for BevyEnsembleSteamPlugin {
             MessageAuthority::HostOnly,
         )
         .init_resource::<CurrentSteamLobby>()
+        .init_resource::<AcceptedInvite>()
         .insert_resource(SteamGame(self.game.clone()))
         .add_systems(Startup, (announce_local_identity, setup_join_policy))
         .add_observer(forget_lobby)
@@ -280,6 +291,10 @@ impl Plugin for BevyEnsembleSteamPlugin {
                 publish_lobby_visibility,
                 join_requested_lobbies,
                 react_to_events,
+                // Its leave is carried out in the same frame, so it is asked for once.
+                follow_invite
+                    .after(react_to_events)
+                    .before(session::leave_lobby),
                 follow_lobby_owner
                     .after(react_to_events)
                     // Leaving hands the Steam lobby to somebody else: read the owner before this
@@ -625,21 +640,56 @@ fn join_requested_lobbies(
     mut commands: Commands,
     steam_client: Res<Client>,
     mut join_requests: MessageReader<JoinSteamLobby>,
-    existing_client_lobbies: Query<(), (With<Lobby>, Without<Host>)>,
-    pending_client_lobbies: Query<(), (With<PendingLobby>, Without<Host>)>,
+    lobbies: Query<(), Or<(With<Lobby>, With<PendingLobby>)>>,
 ) {
     let Some(join_request) = join_requests.read().last().copied() else {
         return;
     };
-    if !existing_client_lobbies.is_empty() || !pending_client_lobbies.is_empty() {
-        warn!("Ignoring join request while a client lobby is already active or pending");
+    if !lobbies.is_empty() {
+        warn!("Ignoring join request while a lobby is already active or pending");
         return;
     }
 
-    commands.spawn(PendingLobby);
+    commands.spawn((PendingLobby, JoiningSteamLobby(join_request.0)));
     steam_client
         .matchmaking()
         .join_lobby(join_request.0, |_| {});
+}
+
+/// Join the lobby of an [`AcceptedInvite`], leaving the one this peer hosts or is in first.
+///
+/// The player asked for the other lobby in Steam's own window, so this is not refused the way a
+/// [`JoinSteamLobby`] is. The leave is an ordinary one ([`LeaveLobby`](bevy_ensemble::LeaveLobby)),
+/// and the join waits until a whole frame has passed with no lobby, so that everything that ends
+/// with a lobby has seen this one end before the next begins.
+fn follow_invite(
+    mut invite: ResMut<AcceptedInvite>,
+    lobbies: Query<
+        (Option<&LobbySteamId>, Option<&JoiningSteamLobby>),
+        Or<(With<Lobby>, With<PendingLobby>)>,
+    >,
+    mut was_out: Local<bool>,
+    mut leave: MessageWriter<bevy_ensemble::LeaveLobby>,
+    mut join: MessageWriter<JoinSteamLobby>,
+) {
+    let out = lobbies.is_empty();
+    let was_out = std::mem::replace(&mut *was_out, out);
+    let Some(target) = invite.0 else {
+        return;
+    };
+    if lobbies.iter().any(|(entered, joining)| {
+        entered.is_some_and(|entered| entered.0 == target)
+            || joining.is_some_and(|joining| joining.0 == target)
+    }) {
+        info!("already in the lobby of the invite");
+        invite.0 = None;
+    } else if !out {
+        info!("leaving this lobby for the one of the invite");
+        leave.write(bevy_ensemble::LeaveLobby);
+    } else if was_out {
+        invite.0 = None;
+        join.write(JoinSteamLobby(target));
+    }
 }
 
 /// A client-side lobby entity that has entered its Steam lobby: pending or promoted (`Has<Lobby>`).
@@ -659,14 +709,15 @@ fn react_to_events(
     mut commands: Commands,
     steam_client: Res<Client>,
     current_lobby: Res<CurrentSteamLobby>,
+    mut invite: ResMut<AcceptedInvite>,
     mut events: MessageReader<SteamworksEvent>,
     mut join_failed: MessageWriter<LobbyJoinFailed>,
     host_lobby: Option<Single<Entity, (With<Lobby>, With<Host>)>>,
     pending_host_lobbies: Query<Entity, (With<RequestLobby>, With<Host>)>,
     client_lobbies: ClientLobbies,
-    pending_client_lobbies: Query<
-        (Entity, Option<&LobbySteamId>),
-        (With<PendingLobby>, Without<Host>),
+    joining_lobbies: Query<
+        (Entity, &JoiningSteamLobby),
+        (With<PendingLobby>, Without<Host>, Without<LobbySteamId>),
     >,
     lobby_clients: Query<
         (
@@ -696,26 +747,38 @@ fn react_to_events(
                         });
                         continue;
                     }
+                    let Some(entity) = pending_host_lobbies.iter().next() else {
+                        // Given up on before Steam answered. Nothing here knows of it, so
+                        // nothing else would leave it.
+                        steam_client.matchmaking().leave_lobby(lobby.lobby);
+                        continue;
+                    };
                     // The identity was announced at startup; re-saying it here costs nothing and
                     // covers a game (or the core's kick path) having removed it in between.
                     let own_uuid = u128::from(local_steam_id.raw());
                     commands.insert_resource(LocalMultiplayerPlayerId(own_uuid));
                     commands.insert_resource(HostUuid(own_uuid));
                     current_lobby.set(Some(lobby.lobby));
-                    if let Some(entity) = pending_host_lobbies.iter().next() {
-                        commands
-                            .entity(entity)
-                            .remove::<(PendingLobby, RequestLobby)>()
-                            .insert((Lobby, LobbySteamId(lobby.lobby), STEAM_HOST_MIGRATION));
-                    }
+                    commands
+                        .entity(entity)
+                        .remove::<(PendingLobby, RequestLobby)>()
+                        .insert((Lobby, LobbySteamId(lobby.lobby), STEAM_HOST_MIGRATION));
                 }
                 CallbackResult::LobbyEnter(enter) => {
                     info!("Lobby entered: {:?}", enter.lobby);
                     // Only handle for client joins; host is handled by LobbyCreated.
-                    let Some((entity, None)) = pending_client_lobbies
+                    let Some((entity, _)) = joining_lobbies
                         .iter()
-                        .find(|(_, steam_id)| steam_id.is_none())
+                        .find(|(_, joining)| joining.0 == enter.lobby)
                     else {
+                        // A join given up on before Steam answered: leave it, or this player
+                        // stays a member of a lobby the game is not in.
+                        let matchmaking = steam_client.matchmaking();
+                        if current_lobby.get() != Some(enter.lobby)
+                            && matchmaking.lobby_owner(enter.lobby) != local_steam_id
+                        {
+                            matchmaking.leave_lobby(enter.lobby);
+                        }
                         continue;
                     };
                     match enter.chat_room_enter_response {
@@ -746,17 +809,8 @@ fn react_to_events(
                     }
                 }
                 CallbackResult::GameLobbyJoinRequested(request) => {
-                    if !client_lobbies.is_empty() || !pending_client_lobbies.is_empty() {
-                        warn!(
-                            "Ignoring Steam overlay join request while a client lobby is already active or pending"
-                        );
-                        continue;
-                    }
                     info!("Game lobby join requested: {:?}", request.lobby_steam_id);
-                    commands.spawn(PendingLobby);
-                    steam_client
-                        .matchmaking()
-                        .join_lobby(request.lobby_steam_id, |_| {});
+                    invite.0 = Some(request.lobby_steam_id);
                 }
                 CallbackResult::LobbyDataUpdate(data) => {
                     debug!(
@@ -1581,6 +1635,98 @@ mod tests {
     fn a_host_steam_names_someone_else_owner_of_was_replaced() {
         assert!(replaced_as_host(id(3), id(2)));
         assert!(!replaced_as_host(id(2), id(2)));
+    }
+
+    /// The messages [`follow_invite`] writes over frames in an app with `lobby` already there,
+    /// and the lobby carried off on a leave as `session::leave_lobby` does.
+    fn invite_app() -> App {
+        let mut app = App::new();
+        app.init_resource::<AcceptedInvite>()
+            .add_message::<bevy_ensemble::LeaveLobby>()
+            .add_message::<JoinSteamLobby>()
+            .add_systems(
+                Update,
+                (
+                    follow_invite,
+                    |mut commands: Commands,
+                     mut leaves: MessageReader<bevy_ensemble::LeaveLobby>,
+                     lobbies: Query<Entity, Or<(With<Lobby>, With<PendingLobby>)>>| {
+                        if leaves.read().last().is_some() {
+                            for lobby in &lobbies {
+                                commands.entity(lobby).despawn();
+                            }
+                        }
+                    },
+                )
+                    .chain(),
+            );
+        app.update();
+        app
+    }
+
+    fn joined(app: &mut App) -> Vec<u64> {
+        app.update();
+        app.world_mut()
+            .resource_mut::<Messages<JoinSteamLobby>>()
+            .drain()
+            .map(|join| join.0.raw())
+            .collect()
+    }
+
+    fn lobbies(app: &mut App) -> usize {
+        app.world_mut()
+            .query_filtered::<(), Or<(With<Lobby>, With<PendingLobby>)>>()
+            .iter(app.world())
+            .count()
+    }
+
+    fn accept_invite(app: &mut App, lobby: u64) {
+        app.world_mut().resource_mut::<AcceptedInvite>().0 = Some(LobbyId::from_raw(lobby));
+    }
+
+    #[test]
+    fn an_invite_accepted_while_hosting_leaves_the_hosted_lobby_then_joins() {
+        for hosted in [true, false] {
+            let mut app = invite_app();
+            let mut lobby = app.world_mut().spawn(Host);
+            if hosted {
+                lobby.insert((Lobby, LobbySteamId(LobbyId::from_raw(1))));
+            } else {
+                lobby.insert((PendingLobby, RequestLobby));
+            }
+            app.update();
+            accept_invite(&mut app, 2);
+            assert!(joined(&mut app).is_empty(), "joined while still hosting");
+            assert_eq!(lobbies(&mut app), 0);
+            assert!(
+                joined(&mut app).is_empty(),
+                "no whole frame without a lobby"
+            );
+            assert_eq!(joined(&mut app), [2]);
+            assert!(joined(&mut app).is_empty(), "joined twice");
+        }
+    }
+
+    #[test]
+    fn an_invite_accepted_in_the_menu_joins_at_once() {
+        let mut app = invite_app();
+        accept_invite(&mut app, 2);
+        assert_eq!(joined(&mut app), [2]);
+    }
+
+    #[test]
+    fn an_invite_to_the_lobby_this_peer_is_in_changes_nothing() {
+        let mut app = invite_app();
+        app.world_mut()
+            .spawn((Lobby, LobbySteamId(LobbyId::from_raw(2))));
+        app.world_mut()
+            .spawn((PendingLobby, JoiningSteamLobby(LobbyId::from_raw(3))));
+        for target in [2, 3] {
+            accept_invite(&mut app, target);
+            assert!(joined(&mut app).is_empty());
+            assert!(joined(&mut app).is_empty());
+            assert_eq!(lobbies(&mut app), 2);
+        }
     }
 
     #[test]

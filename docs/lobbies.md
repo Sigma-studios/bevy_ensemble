@@ -107,7 +107,9 @@ fn join_lobby(mut writer: MessageWriter<JoinSteamLobby>, lobby_id: LobbyId) {
 }
 ```
 
-Players can also join via the Steam overlay, which is handled automatically by the Steam backend.
+Players can also join via the Steam overlay, which is handled automatically by the Steam backend. An
+invite accepted while hosting, or in another lobby, leaves that lobby first, as `LeaveLobby` does, and
+then joins. A `JoinSteamLobby` (or `JoinLobby`) sent from inside a lobby is ignored.
 
 The join flow creates a `PendingLobby` entity, performs a handshake with the host, and then promotes it to `Lobby` once the connection is established.
 

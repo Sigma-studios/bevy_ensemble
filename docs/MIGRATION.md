@@ -4,6 +4,14 @@ One section per phase of the netcode overhaul, in the order they landed. Each na
 what to change in a consumer, and why. Both peers of a session must be built from the same
 commit; the join handshake enforces it from phase E2 onward.
 
+## A Steam invite accepted inside a lobby is followed
+
+Steam only. An invite accepted while hosting joined without leaving, which left the player in two
+lobbies, and one accepted as a client was ignored. Both now leave the current lobby
+(`LobbyLeft { Left }`) and join the other one a frame later. `JoinSteamLobby` and `JoinLobby` are
+ignored while hosting, as they already were as a client: send `LeaveLobby` first. A lobby that was
+still being created or joined when the player gave up is left when Steam answers.
+
 ## A join link can wait
 
 Nothing to change. `JoinFromUrlPlugin` joined in `Startup`; it now joins in the first `Update`, in
