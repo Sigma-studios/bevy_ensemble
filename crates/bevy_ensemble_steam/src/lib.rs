@@ -19,8 +19,8 @@ pub use bevy_steamworks;
 pub use bevy_steamworks::LobbyId;
 use bevy_steamworks::{
     CallbackResult, ChatMemberStateChange, ChatRoomEnterResponse, Client, DistanceFilter,
-    FriendFlags, LobbyKey, LobbyListFilter, LobbyType, SteamId, SteamworksEvent, SteamworksPlugin,
-    StringFilter, StringFilterKind,
+    FriendFlags, LobbyKey, LobbyListFilter, LobbyType, SteamAPIInitError, SteamId, SteamworksEvent,
+    SteamworksPlugin, StringFilter, StringFilterKind,
     networking_types::{NetworkingIdentity, SendFlags},
 };
 use std::sync::{
@@ -45,6 +45,10 @@ pub fn steam_lobby_size(max: MaxLobbyPlayers) -> u32 {
         n => n.min(STEAM_MAX_LOBBY_MEMBERS),
     }
 }
+
+/// Steam over `app_id`. Without a running Steam client the plugin still builds: it inserts
+/// [`SteamUnavailable`] instead of the `Client`, and every host or join fails with a
+/// [`LobbyJoinFailed`] that says why.
 pub struct BevyEnsembleSteamPlugin {
     pub app_id: u32,
     /// Which game this is, so the lobby list holds this game's lobbies and no other's: written
@@ -52,6 +56,28 @@ pub struct BevyEnsembleSteamPlugin {
     /// `BevyEnsembleWebrtcPlugin::game`; it matters most on a shared app id such as the test app
     /// 480, which every game in development uses. Empty lists every lobby of the app.
     pub game: String,
+}
+
+/// Steam did not answer when the game started, so there is no `Client` resource for this run: it is
+/// not running, is out of date, or does not know the app id. Displays as the reason.
+///
+/// There as soon as [`BevyEnsembleSteamPlugin`] is added, so a game that cannot do without Steam
+/// says so and ends, and one that can runs on. Either way a game's own systems that take
+/// `Res<Client>` need `run_if(resource_exists::<Client>)`.
+///
+/// ```rust,ignore
+/// app.add_plugins(BevyEnsembleSteamPlugin { app_id, game });
+/// if let Some(why) = app.world().get_resource::<SteamUnavailable>() {
+///     error!("start Steam, then the game: {why}");
+/// }
+/// ```
+#[derive(Resource, Debug)]
+pub struct SteamUnavailable(pub SteamAPIInitError);
+
+impl std::fmt::Display for SteamUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
 }
 
 /// [`BevyEnsembleSteamPlugin::game`], kept for lobby creation and the lobby search.
@@ -264,75 +290,109 @@ impl Default for BevyEnsembleSteamPlugin {
 impl Plugin for BevyEnsembleSteamPlugin {
     fn build(&self, app: &mut App) {
         app.claim_transport("bevy_ensemble_steam");
-        app.add_plugins(
-            SteamworksPlugin::init_app(self.app_id)
-                .expect("Steamworks initialization plugin should build with a valid app id"),
-        )
-        .add_message::<JoinSteamLobby>()
-        // A control message: never relayed by the broadcast path, and on a client only taken
-        // from the host. That only restricts what a *client* accepts, so the client -> host
-        // half of the handshake is unaffected.
-        .register_backend_handshake_message_type::<SteamReadyHandshake>(
-            "bevy_ensemble_steam/ReadyHandshake",
-            MessageAuthority::HostOnly,
-        )
-        .init_resource::<CurrentSteamLobby>()
-        .init_resource::<AcceptedInvite>()
-        .insert_resource(SteamGame(self.game.clone()))
-        .add_systems(Startup, (announce_local_identity, setup_join_policy))
-        .add_observer(forget_lobby)
-        .add_systems(
-            Update,
-            (
-                search_lobbies,
-                collect_lobby_search,
-                publish_lobby_data,
-                create_lobby,
-                publish_lobby_visibility,
-                join_requested_lobbies,
-                react_to_events,
-                // Its leave is carried out in the same frame, so it is asked for once.
-                follow_invite
-                    .after(react_to_events)
-                    .before(session::leave_lobby),
-                follow_lobby_owner
-                    .after(react_to_events)
-                    // Leaving hands the Steam lobby to somebody else: read the owner before this
-                    // peer's own leave can look like it was replaced.
-                    .before(session::leave_lobby),
-            ),
-        )
-        .add_systems(
-            Update,
-            (
-                send_client_handshakes,
-                send_host_handshakes,
-                promote_client_lobby_on_host_handshake,
-                promote_host_client_on_client_handshake,
-            ),
-        )
-        // Drain messages in PreUpdate so every Update reader (core and game) sees this
-        // frame's packets the same frame they arrived.
-        .add_systems(
-            PreUpdate,
-            read_messages.in_set(bevy_ensemble::EnsembleSet::ReceivePackets),
-        )
-        // `bevy_ensemble`'s backend-neutral session requests, so a game does not have to name
-        // this crate — or know how a Steam session is torn down — to host, list, join or leave.
-        // See `session`.
-        .init_resource::<bevy_ensemble::PublicLobbies>()
-        .add_systems(
-            Update,
-            (
-                session::refresh_lobbies,
-                session::publish_public_lobbies,
-                session::join_lobby,
-                session::leave_lobby,
-                session::close_lobby,
-            ),
-        )
-        .add_observer(send_serialized_lobby_packet);
+        app.add_message::<JoinSteamLobby>()
+            // A control message: never relayed by the broadcast path, and on a client only taken
+            // from the host. That only restricts what a *client* accepts, so the client -> host
+            // half of the handshake is unaffected.
+            .register_backend_handshake_message_type::<SteamReadyHandshake>(
+                "bevy_ensemble_steam/ReadyHandshake",
+                MessageAuthority::HostOnly,
+            )
+            .init_resource::<bevy_ensemble::PublicLobbies>();
+        let steam = match SteamworksPlugin::init_app(self.app_id) {
+            Ok(steam) => steam,
+            Err(why) => {
+                start_without_steam(app, why);
+                return;
+            }
+        };
+        app.add_plugins(steam)
+            .init_resource::<CurrentSteamLobby>()
+            .init_resource::<AcceptedInvite>()
+            .insert_resource(SteamGame(self.game.clone()))
+            .add_systems(Startup, (announce_local_identity, setup_join_policy))
+            .add_observer(forget_lobby)
+            .add_systems(
+                Update,
+                (
+                    search_lobbies,
+                    collect_lobby_search,
+                    publish_lobby_data,
+                    create_lobby,
+                    publish_lobby_visibility,
+                    join_requested_lobbies,
+                    react_to_events,
+                    // Its leave is carried out in the same frame, so it is asked for once.
+                    follow_invite
+                        .after(react_to_events)
+                        .before(session::leave_lobby),
+                    follow_lobby_owner
+                        .after(react_to_events)
+                        // Leaving hands the Steam lobby to somebody else: read the owner before this
+                        // peer's own leave can look like it was replaced.
+                        .before(session::leave_lobby),
+                ),
+            )
+            .add_systems(
+                Update,
+                (
+                    send_client_handshakes,
+                    send_host_handshakes,
+                    promote_client_lobby_on_host_handshake,
+                    promote_host_client_on_client_handshake,
+                ),
+            )
+            // Drain messages in PreUpdate so every Update reader (core and game) sees this
+            // frame's packets the same frame they arrived.
+            .add_systems(
+                PreUpdate,
+                read_messages.in_set(bevy_ensemble::EnsembleSet::ReceivePackets),
+            )
+            // `bevy_ensemble`'s backend-neutral session requests, so a game does not have to name
+            // this crate — or know how a Steam session is torn down — to host, list, join or leave.
+            // See `session`.
+            .add_systems(
+                Update,
+                (
+                    session::refresh_lobbies,
+                    session::publish_public_lobbies,
+                    session::join_lobby,
+                    session::leave_lobby,
+                    session::close_lobby,
+                ),
+            )
+            .add_observer(send_serialized_lobby_packet);
     }
+}
+
+/// Everything that needs the `Client` is left out; what is left answers a host or a join.
+fn start_without_steam(app: &mut App, why: SteamAPIInitError) {
+    error!("Steam is unavailable, so nothing can be hosted, listed or joined: {why} ({why:?})");
+    app.insert_resource(SteamUnavailable(why))
+        // A game may read Steam's events; there are none, but that is no reason to fail.
+        .add_message::<SteamworksEvent>()
+        .add_systems(Update, refuse_without_steam);
+}
+
+/// Without this a lobby asked for would stay pending for the rest of the run.
+fn refuse_without_steam(
+    mut commands: Commands,
+    why: Res<SteamUnavailable>,
+    pending: Query<Entity, With<PendingLobby>>,
+    mut joins: MessageReader<bevy_ensemble::JoinLobby>,
+    mut steam_joins: MessageReader<JoinSteamLobby>,
+    mut join_failed: MessageWriter<LobbyJoinFailed>,
+) {
+    let joining = joins.read().count() + steam_joins.read().count() > 0;
+    if !joining && pending.is_empty() {
+        return;
+    }
+    for lobby in &pending {
+        commands.entity(lobby).try_despawn();
+    }
+    join_failed.write(LobbyJoinFailed {
+        reason: why.to_string(),
+    });
 }
 
 fn send_message(steam_client: &Client, target: SteamId, data: &[u8], send_flags: SendFlags) {
@@ -1635,6 +1695,34 @@ mod tests {
     fn a_host_steam_names_someone_else_owner_of_was_replaced() {
         assert!(replaced_as_host(id(3), id(2)));
         assert!(!replaced_as_host(id(2), id(2)));
+    }
+
+    #[test]
+    fn without_steam_the_game_starts_and_a_host_or_a_join_says_why() {
+        let mut app = App::new();
+        app.add_plugins((bevy::time::TimePlugin, bevy_ensemble::EnsemblePlugin));
+        start_without_steam(&mut app, SteamAPIInitError::NoSteamClient("no IPC".into()));
+        app.add_message::<JoinSteamLobby>();
+        let failures = |app: &mut App| {
+            app.update();
+            app.update();
+            app.world_mut()
+                .resource_mut::<Messages<LobbyJoinFailed>>()
+                .drain()
+                .map(|failed| failed.reason)
+                .collect::<Vec<_>>()
+        };
+        assert!(failures(&mut app).is_empty());
+
+        app.world_mut()
+            .write_message(bevy_ensemble::StartHosting::private());
+        let why = failures(&mut app);
+        assert_eq!(why.len(), 1);
+        assert!(why[0].contains("Steam"), "{why:?}");
+        assert_eq!(lobbies(&mut app), 0);
+
+        app.world_mut().write_message(bevy_ensemble::JoinLobby(7));
+        assert_eq!(failures(&mut app).len(), 1);
     }
 
     /// The messages [`follow_invite`] writes over frames in an app with `lobby` already there,

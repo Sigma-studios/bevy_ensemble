@@ -111,6 +111,9 @@ Players can also join via the Steam overlay, which is handled automatically by t
 invite accepted while hosting, or in another lobby, leaves that lobby first, as `LeaveLobby` does, and
 then joins. A `JoinSteamLobby` (or `JoinLobby`) sent from inside a lobby is ignored.
 
+Without a running Steam client the plugin inserts `SteamUnavailable` instead of the `Client`, and every
+host or join ends in a `LobbyJoinFailed` with the reason.
+
 The join flow creates a `PendingLobby` entity, performs a handshake with the host, and then promotes it to `Lobby` once the connection is established.
 
 ## Querying Lobbies

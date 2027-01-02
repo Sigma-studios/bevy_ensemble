@@ -4,6 +4,15 @@ One section per phase of the netcode overhaul, in the order they landed. Each na
 what to change in a consumer, and why. Both peers of a session must be built from the same
 commit; the join handshake enforces it from phase E2 onward.
 
+## The Steam plugin starts without Steam
+
+Steam only, and **breaking** for a game that caught the panic. `BevyEnsembleSteamPlugin` panicked
+when Steam did not answer. It now logs why, inserts `SteamUnavailable` (which displays as the
+reason) instead of `Client`, and answers every host or join with `LobbyJoinFailed`.
+
+- Replace a `catch_unwind` around `add_plugins` with a look at `SteamUnavailable` after it.
+- Code of the game that takes `Res<Client>`, or reads it while building, must not run without it.
+
 ## A Steam invite accepted inside a lobby is followed
 
 Steam only. An invite accepted while hosting joined without leaving, which left the player in two
