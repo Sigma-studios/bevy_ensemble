@@ -4,6 +4,12 @@ One section per phase of the netcode overhaul, in the order they landed. Each na
 what to change in a consumer, and why. Both peers of a session must be built from the same
 commit; the join handshake enforces it from phase E2 onward.
 
+## Large transfers
+
+New, and opt-in: `TransferPlugin` and `SendTransfer` send what does not fit a message, with progress,
+flow control and a size limit. See *Sending Something Large* in `messaging.md`. It registers a
+message, so every build in a lobby must have it.
+
 ## A relay with a filter and a rate
 
 New, and opt-in: `register_relayed_message` and `RelayMessage`, for what the host passes on to some

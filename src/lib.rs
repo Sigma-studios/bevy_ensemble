@@ -114,6 +114,7 @@ mod relay;
 mod route;
 mod session;
 mod systems;
+mod transfer;
 mod transport;
 mod types;
 
@@ -161,6 +162,10 @@ pub use route::PeerRoute;
 pub use session::{
     CloseLobby, JoinLobby, LeaveLobby, LobbyJoinFailed, LobbyLeft, LobbyLeftReason, RefreshLobbies,
     SetLobbyVisibility,
+};
+pub use transfer::{
+    SendTransfer, TransferFailed, TransferFailure, TransferPlugin, TransferProgress,
+    TransferReceived, TransferSent, Transfers,
 };
 pub use transport::{EnsembleTransportAppExt, TransportBackend};
 pub use types::*;

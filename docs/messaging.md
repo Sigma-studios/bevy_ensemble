@@ -158,6 +158,35 @@ fn set_rounds(mut settings: ResMut<LobbySettings>) {
 It is sent when it changes and to each player who joins. A new host keeps the value and says it from
 then on. A client has it on loan: out of the lobby, its resource is put back to what it was before.
 
+## Sending Something Large
+
+A message over 60 000 bytes does not travel, and many smaller ones sent at once hold up everything
+else on the reliable channel. `TransferPlugin` sends in parts, with a window of them on their way at a
+time:
+
+```rust,ignore
+app.add_plugins(TransferPlugin { max_bytes: 256 * 1024, ..default() });
+
+// On a `LobbyClient`, to that player; on the lobby, to the host, or from the host to everybody.
+commands.entity(client).trigger(|e| SendTransfer::new(e, "map:arena", bytes));
+
+fn take(mut received: MessageReader<TransferReceived>) { /* peer, name, bytes */ }
+
+fn show(transfers: Res<Transfers>) {
+    for t in transfers.iter() {
+        println!("{} {}%", t.name, 100 * t.done / t.total.max(1));
+    }
+}
+```
+
+- The sender reads `TransferSent` once the other side has it all. Either side reads `TransferFailed`
+  when it is too large for one of them, the other cancelled it (`Transfers::cancel`), or the link
+  went: the player left, or the lobby changed host. Nothing is resumed; send it again.
+- One goes to each player at a time, and the rest wait their turn.
+- `window_bytes` (32 KiB) is the most on its way to one player. Larger is faster on a long link, and
+  holds up the game's own reliable messages for longer.
+- Anybody in the lobby can send the host anything up to `max_bytes`. Check who sent it and what it is.
+
 ## Message Encoding Pipeline
 
 Understanding the internal pipeline can help with debugging:

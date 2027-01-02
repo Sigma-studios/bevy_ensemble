@@ -74,10 +74,18 @@ pub use crate::{
     RelayMessage,
     Relaying,
     SendMode,
+    // Large transfers
+    SendTransfer,
     SetLobbyVisibility,
     SetPlayerData,
 
     StartHosting,
+
+    TransferFailed,
+    TransferPlugin,
+    TransferReceived,
+    TransferSent,
+    Transfers,
 
     TransportBackend,
 };
