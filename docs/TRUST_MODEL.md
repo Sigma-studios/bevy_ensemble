@@ -17,6 +17,7 @@ about itself.
 | Who the host is | `HostUuid`, set by the backend as part of joining, before any data flows | clients |
 | Who the host becomes | the arbiter the backend already trusts — the signalling server, Steam — through `NewHostNamed` | everyone |
 | A message's sender inside a broadcast envelope | the host, which overwrites it with the transport sender before relaying | clients |
+| A relayed message's speaker, and a `HostOwnedPlugin` value | the host, which stamps the speaker with the transport sender | clients |
 | A player's own data (`SyncPlayerData`) | accepted on the host only when the transport sender is that player | host |
 | The roster (`SyncLobbyParticipant`, `RemoveLobbyParticipant`) | the host only | clients |
 | A ping's round trip | this peer's own clock; the pong carries only a sequence number and a dwell, and the dwell is clamped into the round trip | everyone |

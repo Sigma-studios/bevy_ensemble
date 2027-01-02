@@ -68,6 +68,11 @@ pub use crate::{
 
     ReceivedEnsembleMessage,
     RefreshLobbies,
+    // Relay with a filter
+    RelayAppExt,
+    RelayLimit,
+    RelayMessage,
+    Relaying,
     SendMode,
     SetLobbyVisibility,
     SetPlayerData,

@@ -110,6 +110,7 @@ mod ping;
 mod player_data;
 pub mod prelude;
 pub mod registry;
+mod relay;
 mod route;
 mod session;
 mod systems;
@@ -155,6 +156,7 @@ pub use registry::{
     TRANSPORT_KEEPALIVE_INDICES, decode_ensemble_packet, encode_ensemble_message, frame_packets,
     packet_index, unframe_packet,
 };
+pub use relay::{RelayAppExt, RelayLimit, RelayMessage, Relaying};
 pub use route::PeerRoute;
 pub use session::{
     CloseLobby, JoinLobby, LeaveLobby, LobbyJoinFailed, LobbyLeft, LobbyLeftReason, RefreshLobbies,

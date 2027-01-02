@@ -4,6 +4,12 @@ One section per phase of the netcode overhaul, in the order they landed. Each na
 what to change in a consumer, and why. Both peers of a session must be built from the same
 commit; the join handshake enforces it from phase E2 onward.
 
+## A relay with a filter and a rate
+
+New, and opt-in: `register_relayed_message` and `RelayMessage`, for what the host passes on to some
+of the players only. See *Relaying to Some* in `messaging.md`. It registers a message, so every build
+in a lobby must have it.
+
 ## A resource the host owns
 
 New, and opt-in: `HostOwnedPlugin<T>` keeps a resource the same as the host's on every peer, in place

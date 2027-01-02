@@ -115,6 +115,32 @@ fn handle_move_intents(
 }
 ```
 
+## Relaying to Some
+
+Team chat, callouts and voice must only leave the host for those who may hear them.
+`register_relayed_message` has the host ask the game, for each message, and hold every sender to a
+rate:
+
+```rust,ignore
+app.register_relayed_message::<TeamChat, _>("team_chat", RelayLimit::new(2.0, 6.0), to_the_team);
+
+// Runs on the host, for every message, its own included. `to` starts as every player.
+fn to_the_team(InMut(said): InMut<Relaying<TeamChat>>, teams: Query<(&PlayerOwned, &Team)>) {
+    let team = |who| teams.iter().find(|(owner, _)| owner.0 == who).map(|(_, team)| *team);
+    let speaker = team(said.from);
+    said.to.retain(|who| team(*who) == speaker);
+    said.message.text.truncate(120); // what the filter changes, everybody hears changed
+}
+
+// Any peer.
+commands.entity(lobby).trigger(|e| RelayMessage::new(e, TeamChat { text })); // or new_unreliable
+
+// Everybody it reaches, the host and the speaker included if the filter left them in.
+fn show(mut heard: MessageReader<ReceivedEnsembleMessage<TeamChat>>) { /* `sender` said it */ }
+```
+
+Clear `to` to refuse a message. With no lobby (a player alone) there is nobody to relay to.
+
 ## Values the Host Owns
 
 For what the host decides and everybody reads — the lobby's settings, the map that was picked — there
